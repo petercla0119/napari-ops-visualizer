@@ -1,0 +1,19 @@
+# Vendored reference clones (separate upstream repos — not our code)
+napari/
+napari-ome-zarr-navigator/
+
+# Test data
+*.zarr/
+*.zarr.zip
+
+# Cheaha container image + job artifacts
+*.sif
+napari_dev_*.log
+napari_dev_connect_*.txt
+napari_*.log
+
+# macOS / Python cruft
+__MACOSX/
+.DS_Store
+__pycache__/
+*.pyc

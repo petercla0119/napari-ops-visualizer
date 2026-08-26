@@ -1,0 +1,55 @@
+#!/bin/bash
+#SBATCH --job-name=napari-dev
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=16G
+#SBATCH --time=12:00:00
+#SBATCH --partition=short
+#SBATCH --output=napari_dev_%j.log
+# ----------------------------------------------------------------------
+# DEV napari box. Fully isolated from the prod napari job:
+#   job-name napari-dev | port 9877 | own .sif | napari_dev_* files
+# Connect from your laptop, then open http://localhost:9877 in Chrome.
+# ----------------------------------------------------------------------
+DEV=/data/user/$USER/napari-dev
+DATA=/data/project/pmigroup
+
+export SINGULARITY_CACHEDIR=/data/user/$USER/.singularity/cache
+export SINGULARITY_TMPDIR=/data/user/$USER/.singularity/tmp
+unset LD_PRELOAD
+unset DISPLAY
+# Per-job runtime dir so a dev job never collides with prod's shared one.
+export XDG_RUNTIME_DIR=$SINGULARITY_TMPDIR/run-$SLURM_JOB_ID
+mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+
+module load Singularity/3.5.2-GCC-5.4.0-2.26
+
+NODE=$(hostname)
+CONNECT_FILE=$DEV/napari_dev_connect_${SLURM_JOB_ID}.txt
+cat > "$CONNECT_FILE" << EOF
+============================================================
+ napari DEV on node: $NODE   (job $SLURM_JOB_ID)   port 9877
+
+ STEP 1 - On your LAPTOP:
+   ssh -L 9877:${NODE}:9877 ${USER}@cheaha.rc.uab.edu
+ Jump-host form if that refuses:
+   ssh -L 9877:localhost:9877 -J cheaha ${USER}@${NODE}
+
+ STEP 2 - Open in Chrome:
+   http://localhost:9877
+
+ To stop:  scancel $SLURM_JOB_ID
+============================================================
+EOF
+cat "$CONNECT_FILE"
+
+# What to launch inside xpra. Default: the sync viewer. Set VIEWER=napari for a
+# bare napari, or point VIEWER at another script.
+VIEWER=${VIEWER:-$DEV/code/sync_viewer.py}
+if [ "$VIEWER" = "napari" ]; then
+  CMD="python3 -u -m napari"
+else
+  CMD="python3 -u $VIEWER"
+fi
+
+singularity exec   -B /data/user/$USER:/data/user/$USER   -B $DATA:$DATA   $DEV/napari-xpra-dev.sif   xpra start     --bind-tcp=0.0.0.0:9877     --html=on     --exit-with-client=no     --exit-with-children=no     --daemon=no     --resize-display=no     --dpi=96     --start="$CMD"
