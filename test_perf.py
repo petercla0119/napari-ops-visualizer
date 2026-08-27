@@ -1,0 +1,232 @@
+"""Tests for the two load-performance levers in sync_viewer.py.
+
+Lever A — Qt font-metric warming (`_warm_font_metrics`, `_warm_qt`).
+Lever B — lazy dask slice reads (`_contrast_limits`, `_add_store`).
+
+Both are exercised deterministically: the pure helpers against synthetic input,
+and `_add_store` against a fake ngio chain (no Qt, no testdata). Real-zarr and
+real-Qt paths are opt-in integration tests guarded by the same flags the overlay
+suite uses.
+
+Run:
+    python -m pytest -q test_perf.py
+"""
+
+import os
+from pathlib import Path
+
+import dask.array as da
+import numpy as np
+import pytest
+
+# Match test_overlay: point derived paths at the local fixture before import.
+_TESTDATA = Path(__file__).parent / "testdata"
+os.environ.setdefault("BRIEFLOW_OUTPUT", str(_TESTDATA))
+
+import sync_viewer as sv  # noqa: E402
+
+_HAVE_TESTDATA = (_TESTDATA / "phenotype" / "aligned_1.zarr").exists()
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Lever A — Qt font-metric warming
+# ════════════════════════════════════════════════════════════════════════════
+def test_warm_strings_nonempty():
+    # A no-op warm list would silently disable the lever.
+    assert sv._WARM_STRINGS
+    assert all(isinstance(s, str) for s in sv._WARM_STRINGS)
+
+
+# ── unit: clear-cut ──────────────────────────────────────────────────────────
+def test_warm_font_metrics_measures_every_string():
+    seen = []
+    n = sv._warm_font_metrics(seen.append)
+    assert n == len(sv._WARM_STRINGS)
+    assert seen == list(sv._WARM_STRINGS)  # every warm string, in order
+
+
+def test_warm_font_metrics_return_counts_successes():
+    n = sv._warm_font_metrics(lambda s: None)
+    assert n == len(sv._WARM_STRINGS)
+
+
+# ── unit: edge cases ─────────────────────────────────────────────────────────
+def test_warm_font_metrics_tolerates_one_failure():
+    """A measure that throws on one string must not abort the rest (best-effort)."""
+    attempted = []
+
+    def flaky(s):
+        attempted.append(s)
+        if s == "255":
+            raise RuntimeError("cold fontconfig hiccup")
+
+    n = sv._warm_font_metrics(flaky)
+    assert attempted == list(sv._WARM_STRINGS)      # every string still attempted
+    assert n == len(sv._WARM_STRINGS) - 1           # the failing one not counted
+
+
+def test_warm_font_metrics_tolerates_all_failures():
+    n = sv._warm_font_metrics(lambda s: (_ for _ in ()).throw(ValueError("boom")))
+    assert n == 0                                    # nothing counted, no raise
+
+
+def test_warm_qt_noop_without_qapplication():
+    """Headless: no QApplication instance → returns False, never raises."""
+    # No napari.Viewer/QApplication is created anywhere in this suite.
+    assert sv._warm_qt() is False
+
+
+def test_warm_qt_swallows_qt_import_failure(monkeypatch):
+    """If qtpy can't be imported/used, warming degrades to a no-op, not a crash."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def boom(name, *a, **k):
+        if name.startswith("qtpy"):
+            raise ImportError("no qt here")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", boom)
+    assert sv._warm_qt() is False
+
+
+@pytest.mark.skipif(
+    os.environ.get("NAPARI_REAL_VIEWER") != "1",
+    reason="real Qt opt-in: set NAPARI_REAL_VIEWER=1 on a box with a GL backend",
+)
+def test_warm_qt_true_with_real_app():
+    from qtpy.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    try:
+        assert sv._warm_qt() is True
+    finally:
+        pass  # leave the app for other opt-in tests / napari to reuse
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Lever B — lazy dask slice reads
+# ════════════════════════════════════════════════════════════════════════════
+def _cyx(values_per_channel):
+    """Build a (c,y,x) uint16 array where channel k is filled from a range."""
+    chans = [np.full((4, 4), 0, dtype=np.uint16) for _ in values_per_channel]
+    for k, (lo, hi) in enumerate(values_per_channel):
+        chans[k] = np.linspace(lo, hi, 16, dtype=np.uint16).reshape(4, 4)
+    return np.stack(chans, axis=0)
+
+
+# ── unit: contrast limits, clear-cut ─────────────────────────────────────────
+def test_contrast_limits_uses_first_channel_only_numpy():
+    # ch0 range 0..15, ch1 range 1000..2000 — limits must come from ch0 ONLY.
+    data = _cyx([(0, 15), (1000, 2000)])
+    assert sv._contrast_limits(data) == [0.0, 15.0]
+
+
+def test_contrast_limits_uses_first_channel_only_dask():
+    data = da.from_array(_cyx([(0, 15), (1000, 2000)]), chunks=(1, 4, 4))
+    assert sv._contrast_limits(data) == [0.0, 15.0]
+
+
+# ── unit: contrast limits, edge cases ────────────────────────────────────────
+def test_contrast_limits_degenerate_first_channel_returns_none():
+    # ch0 constant (min == max) → None so napari auto-scales instead of blanking.
+    data = _cyx([(7, 7), (0, 100)])
+    assert sv._contrast_limits(data) is None
+
+
+def test_contrast_limits_degenerate_dask_returns_none():
+    data = da.from_array(_cyx([(7, 7), (0, 100)]), chunks=(1, 4, 4))
+    assert sv._contrast_limits(data) is None
+
+
+# ── fake ngio chain so _add_store is testable with no Qt / no zarr ───────────
+class _FakeImg:
+    def __init__(self, tczyx):
+        self._a = tczyx  # (t,c,z,y,x) numpy
+
+    def get_array(self, mode="numpy"):
+        return da.from_array(self._a, chunks=(1, 1, 1) + self._a.shape[3:]) \
+            if mode == "dask" else self._a
+
+
+class _FakeContainer:
+    def __init__(self, img):
+        self._img = img
+
+    def get_image(self):
+        return self._img
+
+
+class _FakeWell:
+    def __init__(self, container):
+        self._c = container
+
+    def get_image(self, field):
+        return self._c
+
+
+class _RecViewer:
+    def __init__(self):
+        self.added = []
+
+    def add_image(self, data, **kw):
+        self.added.append((data, kw))
+
+
+def _well_from_cyx(cyx):
+    """Wrap a (c,y,x) array as the (t,c,z,y,x) an ngio store returns."""
+    tczyx = cyx[np.newaxis, :, np.newaxis, :, :]
+    return _FakeWell(_FakeContainer(_FakeImg(tczyx)))
+
+
+# ── unit: _add_store, clear-cut ──────────────────────────────────────────────
+def test_add_store_passes_lazy_dask_array():
+    well = _well_from_cyx(_cyx([(0, 15), (1000, 2000)]))
+    viewer = _RecViewer()
+    container = sv._add_store(viewer, well, "0", "PHE")
+
+    assert container is well._c
+    data, kw = viewer.added[0]
+    # lazy: a dask array, not a materialized numpy read of all channels
+    assert isinstance(data, da.Array)
+    assert data.shape == (2, 4, 4)              # (c,y,x): t and z dropped
+    assert kw["name"] == "PHE [0]"
+    assert kw["colormap"] == "gray"
+
+
+def test_add_store_sets_contrast_from_first_channel():
+    well = _well_from_cyx(_cyx([(0, 15), (1000, 2000)]))
+    viewer = _RecViewer()
+    sv._add_store(viewer, well, "0", "PHE")
+    _, kw = viewer.added[0]
+    assert kw["contrast_limits"] == [0.0, 15.0]  # ch0 only, not the 1000..2000 ch1
+
+
+# ── unit: _add_store, edge case ──────────────────────────────────────────────
+def test_add_store_degenerate_image_passes_none_contrast():
+    well = _well_from_cyx(_cyx([(5, 5), (0, 99)]))  # ch0 constant
+    viewer = _RecViewer()
+    sv._add_store(viewer, well, "3", "SBS")
+    _, kw = viewer.added[0]
+    assert kw["contrast_limits"] is None            # napari auto-scales
+    assert kw["name"] == "SBS [3]"
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Integration — real OME-Zarr (opt-in via testdata presence)
+# ════════════════════════════════════════════════════════════════════════════
+@pytest.mark.skipif(not _HAVE_TESTDATA, reason="OME-Zarr testdata dir missing (gitignored)")
+def test_add_store_real_zarr_is_lazy_with_contrast():
+    from test_overlay import _RecordingViewer  # reuse the overlay stub viewer
+
+    phe_well = sv._open_well(sv.PHE_ZARR, sv.WELL)
+    viewer = _RecordingViewer()
+    sv._add_store(viewer, phe_well, "0", "PHE", visible=True)
+
+    layer = viewer.layers[0]
+    # real read stays lazy: dask array, not an eager numpy of all channels
+    assert isinstance(layer.data, da.Array)
+    assert layer.data.ndim == 3                      # (c,y,x)
+    cl = layer.contrast_limits
+    assert cl is None or (cl[0] < cl[1])             # a usable window (or auto)

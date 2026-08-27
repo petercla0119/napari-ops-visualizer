@@ -22,6 +22,15 @@ unset DISPLAY
 export XDG_RUNTIME_DIR=$SINGULARITY_TMPDIR/run-$SLURM_JOB_ID
 mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 
+# The container site-packages is a read-only squashfs, so numba can't write its
+# default __pycache__ cache and recompiles napari's label colormap (an LLVM
+# codegen that blocks the Qt loop for ~tens of s — the "freeze" on first
+# "Show masks") on EVERY job start. A writable, persistent cache dir makes it
+# compile once, ever. See the load-perf design note in Obsidian.
+export NUMBA_CACHE_DIR=/data/user/$USER/napari-dev/.numba_cache
+export SINGULARITYENV_NUMBA_CACHE_DIR=$NUMBA_CACHE_DIR   # ensure it reaches inside the container
+mkdir -p "$NUMBA_CACHE_DIR"
+
 module load Singularity/3.5.2-GCC-5.4.0-2.26
 
 NODE=$(hostname)

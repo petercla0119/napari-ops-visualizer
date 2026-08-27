@@ -13,12 +13,16 @@ Env overrides (optional):
     WELL              well id as "row/col" (default "A/1")
 """
 
+import contextlib
 import os
 from pathlib import Path
+from time import perf_counter
 
 import napari
 import ngio
-from magicgui.widgets import ComboBox, Container, Label, PushButton
+import numpy as np
+import pyarrow.dataset as ds
+from magicgui.widgets import CheckBox, Container, Label, LineEdit, PushButton
 
 # ── paths ──────────────────────────────────────────────────────────────────────
 # ponytail: env-overridable default instead of a config framework — YAGNI until a
@@ -31,6 +35,16 @@ BASE = Path(os.environ.get(
 SBS_ZARR = BASE / "sbs/aligned_1.zarr"
 PHE_ZARR = BASE / "phenotype/aligned_1.zarr"
 WELL = os.environ.get("WELL", "A/1")
+
+# Merge table with cross-modality matched cells. Path pattern:
+#   BASE/merge/parquets/{plate}/{row}/{col}/merge_final.parquet
+# ponytail: plate hardcoded "1" to match aligned_1.zarr — add a PLATE env if a
+# second plate ever ships.
+_MW_ROW, _MW_COL = WELL.split("/")
+MERGE_PARQUET = Path(os.environ.get(
+    "MERGE_PARQUET",
+    str(BASE / "merge" / "parquets" / "1" / _MW_ROW / _MW_COL / "merge_final.parquet"),
+))
 
 
 # ── open plates ───────────────────────────────────────────────────────────────
@@ -49,50 +63,284 @@ def _field_paths(well) -> list[str]:
 _PALETTE = ["blue", "green", "red", "magenta", "yellow", "cyan", "orange", "purple"]
 
 
-def _colors(n: int) -> list[str]:
-    """A colormap per channel, cycling the palette (phenotype has 16 channels)."""
-    return [_PALETTE[i % len(_PALETTE)] for i in range(n)]
+def _contrast_limits(data):
+    """Contrast limits from the FIRST channel slice only.
+
+    With a lazy dask-backed image, napari would otherwise call ``.min()/.max()``
+    across the whole (c,y,x) array to auto-scale — forcing a read of every
+    channel and defeating the lazy slice read. Computing from channel 0 alone is
+    one ~11 MB read. Works on dask (``.compute()``) or numpy input. Returns
+    ``None`` (napari auto-contrast) when the slice is degenerate (min == max),
+    since a zero-width window would render blank.
+
+    Trade-off: one window is shared across all channels, so a channel whose
+    intensity range differs from channel 0 may look flat until the user hits
+    napari's auto-contrast. Reading per-channel limits would require reading
+    every channel, which is exactly the cost we're avoiding.
+    """
+    first = data[0]
+    if hasattr(first, "compute"):
+        first = first.compute()
+    lo, hi = float(first.min()), float(first.max())
+    if hi <= lo:
+        return None
+    return [lo, hi]
 
 
-def _add_store(viewer, well, field: str, tag: str):
-    """Add one store's channels for `field` as an additive multichannel stack."""
+def _add_store(viewer, well, field: str, tag: str, visible: bool = True):
+    """Add one store's stack for `field` as a SINGLE image layer with a channel slider.
+
+    Deliberately NOT `channel_axis=0`: on the GPU-less xpra box every napari
+    layer synchronously builds a Qt controls widget (~15-20 s each), so splitting
+    the 16-channel phenotype into 16 layers cost ~5 min/field. One layer with a
+    channel slider makes load time ~constant in channel count. Trade-off:
+    channels are viewed one at a time, not additively blended.
+
+    The image is read **lazily** via ngio's dask mode: napari fetches only the
+    displayed channel slice (~11 MB) instead of eagerly reading all 16 channels
+    (~184 MB) up front. Explicit `contrast_limits` keep napari from computing a
+    window over the whole array (which would force reading every channel). See
+    the load-perf design note in Obsidian for the full justification.
+    """
     container = well.get_image(field)          # OmeZarrContainer for this field
     img = container.get_image()                # highest-res level ('0')
-    data = img.get_array()[0, :, 0, :, :]      # (t,c,z,y,x) → (c,y,x): drop t, z=0
+    data = img.get_array(mode="dask")[0, :, 0, :, :]  # (t,c,z,y,x) → (c,y,x) lazy
     viewer.add_image(
         data,
         name=f"{tag} [{field}]",
-        channel_axis=0,
-        colormap=_colors(data.shape[0]),
+        colormap="gray",
         blending="additive",
-        visible=True,
+        visible=visible,
+        contrast_limits=_contrast_limits(data),
     )
     return container
 
 
-def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str):
-    """Clear layers and load both datasets (+ any phenotype labels) for `field`."""
+# ── matched-cell overlay ────────────────────────────────────────────────────────
+# Suffix convention is verified-inverted: _0 = PHENOTYPE, _1 = SBS.
+# (field_col, i_col, j_col, barcode_col, gene_col). `mapped_single_gene` is a
+# bool flag, NOT the gene name — colour by gene_symbol_{0,1} instead.
+_MODALITY = {
+    "SBS": ("site", "i_1", "j_1", "cell_barcode_1", "gene_symbol_1"),
+    "PHE": ("tile", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0"),
+}
+
+
+def load_field_matches(parquet_path, field_id, modality):
+    """Matched cells for one field, one modality.
+
+    Returns (coords, features): coords is an (N,2) float array of napari
+    (row, col) == (i, j) points; features is a dict of per-point lists for
+    napari hover/colouring (barcode, gene, distance). The gene column is keyed
+    "gene" (modality-agnostic) so both panels colour by the same feature.
+
+    Tolerant like the rest of the viewer: a missing/unreadable file, an absent
+    field id, or a non-numeric field string all yield an empty result + warning
+    rather than raising. Bad `modality` raises KeyError (programmer error).
+    """
+    field_col, i_col, j_col, bc_col, gene_col = _MODALITY[modality]
+    empty = (np.empty((0, 2), dtype=float),
+             {bc_col: [], "gene": [], "distance": []})
+
+    try:
+        fid = int(field_id)
+    except (TypeError, ValueError):
+        print(f"matches: non-numeric field {field_id!r} — skipping")
+        return empty
+
+    # pyarrow pushdown + column projection: never materialize all 7.4M rows.
+    try:
+        tbl = ds.dataset(str(parquet_path)).to_table(
+            filter=(ds.field(field_col) == fid),
+            columns=[i_col, j_col, bc_col, gene_col, "distance"],
+        )
+    except Exception as e:
+        print(f"matches: cannot read {parquet_path}: {e}")
+        return empty
+
+    df = tbl.to_pandas()
+    if df.empty:
+        return empty
+
+    coords = np.column_stack([df[i_col].to_numpy(), df[j_col].to_numpy()]).astype(float)
+    # NaN/empty gene → "unmapped" so categorical coloring never crashes.
+    gene = df[gene_col].fillna("").astype(str).replace("", "unmapped")
+    features = {
+        bc_col: df[bc_col].astype(str).tolist(),
+        "gene": gene.tolist(),
+        "distance": df["distance"].tolist(),
+    }
+    return coords, features
+
+
+def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible: bool = True):
+    """Overlay a store's segmentation labels. On big1 both stores hold
+    cells+nuclei (phenotype also identified_cytoplasms). Each label layer builds
+    a Qt controls widget, so this is only called when masks are actually wanted."""
+    try:
+        for lbl_name in container.list_labels():
+            lbl = container.get_label(name=lbl_name).get_array().squeeze()
+            while lbl.ndim > 2:  # drop leading t/c/z until 2D (y, x)
+                lbl = lbl[0]
+            viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible)
+    except Exception as e:
+        print(f"{tag} label load failed for field {field}: {e}")
+
+
+def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = True):
+    """Matched-cell gene overlay. For PHE this places the aligned SBS gene call
+    (gene_symbol_0 @ i_0/j_0) on the phenotype image — the "SBS gene names on
+    the pheno image" view."""
+    try:
+        coords, feats = load_field_matches(MERGE_PARQUET, field, tag)
+        if len(coords):
+            viewer.add_points(
+                coords,
+                name=f"{tag} matches [{field}]",
+                features=feats,
+                face_color="gene",
+                face_color_cycle=_PALETTE,
+                size=12,
+                visible=visible,
+            )
+    except Exception as e:
+        print(f"{tag} matches load failed for field {field}: {e}")
+
+
+def _load_modality(viewer: napari.Viewer, well, field: str, tag: str,
+                   visible: bool = True, with_labels: bool = False):
+    """Add one modality's image (+ optionally labels) + matched-cell points.
+
+    Each napari layer synchronously builds a Qt controls widget as it's inserted;
+    under the GPU-less xpra backend that's the dominant per-layer cost, so we
+    build as few layers as possible by default — labels only when `with_labels`
+    (the "Show masks" toggle), and hidden SBS not at all (the "Show SBS" toggle).
+    Returns the store's container so a later toggle can add its labels lazily.
+    """
+    t0 = perf_counter()
+    try:
+        container = _add_store(viewer, well, field, tag, visible=visible)
+    except Exception as e:
+        print(f"{tag} load failed for field {field}: {e}")
+        container = None
+
+    if container is not None and with_labels:
+        _add_labels(viewer, container, field, tag, visible=visible)
+    _add_points(viewer, field, tag, visible=visible)
+
+    print(f"  {tag} field {field} built in {perf_counter() - t0:.1f}s")
+    return container
+
+
+@contextlib.contextmanager
+def _quiet_selection(viewer: napari.Viewer):
+    """Suppress the per-insert selection cascade while bulk-adding layers.
+
+    Each layer insertion auto-selects the new layer, which fires a selection-
+    change cascade (restyle viewer buttons, rebuild+show the layer-controls
+    widget). Under the software/xpra backend that Qt work dominates load and is
+    O(n) per insert. Blocking selection events during the add collapses it; we
+    select the top layer once afterwards so the controls panel still populates.
+    Defensive: if the napari events API differs, fall back to no blocking.
+    """
+    try:
+        blocker = viewer.layers.selection.events.blocker_all()
+    except Exception:
+        blocker = None
+    if blocker is None:
+        yield
+        return
+    with blocker:
+        yield
+
+
+def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
+                show_sbs: bool = False, show_masks: bool = False,
+                containers: dict | None = None):
+    """Clear layers and load the phenotype view for `field`.
+
+    Default view is the phenotype image + aligned SBS gene names overlaid on it.
+    Heavier layers are opt-in: segmentation masks only when `show_masks`, and the
+    SBS cycle stack only when `show_sbs` — each is a per-layer Qt-widget cost the
+    default view skips (see the load-perf design note in Obsidian). `containers`,
+    if given, is populated {tag: container} so the mask toggle can add labels
+    later without rereading the store.
+    """
     viewer.layers.clear()
-
-    for well, tag in ((sbs_well, "SBS"), (phe_well, "PHE")):
-        try:
-            container = _add_store(viewer, well, field, tag)
-        except Exception as e:
-            print(f"{tag} load failed for field {field}: {e}")
-            continue
-        # Overlay any segmentation labels this store carries. On big1 the SBS
-        # store holds cells+nuclei; phenotype holds none — so try both.
-        try:
-            for lbl_name in container.list_labels():
-                lbl = container.get_label(name=lbl_name).get_array().squeeze()
-                while lbl.ndim > 2:  # drop leading t/c/z until 2D (y, x)
-                    lbl = lbl[0]
-                viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]")
-        except Exception as e:
-            print(f"{tag} label load failed for field {field}: {e}")
-
+    if containers is not None:
+        containers.clear()
+    with _quiet_selection(viewer):
+        c = _load_modality(viewer, phe_well, field, "PHE",
+                           visible=True, with_labels=show_masks)
+        if containers is not None and c is not None:
+            containers["PHE"] = c
+        if show_sbs:
+            c = _load_modality(viewer, sbs_well, field, "SBS",
+                               visible=True, with_labels=show_masks)
+            if containers is not None and c is not None:
+                containers["SBS"] = c
+    if len(viewer.layers):
+        with contextlib.suppress(Exception):
+            viewer.layers.selection.active = viewer.layers[-1]
     viewer.reset_view()
     print(f"Loaded field {field}")
+
+
+# ── Qt font warming ─────────────────────────────────────────────────────────
+# py-spy showed the ~75 s floor is dominated by superqt's labeled-slider
+# `_get_size` doing font bounding-rect queries as the (single) image layer's
+# controls widget is built. The first such query on the GPU-less xpra box pays a
+# cold fontconfig scan. Measuring a few representative strings once — right after
+# the QApplication exists but before the heavy layer build — warms that cache so
+# the real controls build hits a warm path. Kept in-process (not a container
+# `fc-cache`) so it's testable and needs no sif rebuild.
+_WARM_STRINGS = ("0", "9", "255", "65535", "-", "Channel 15", "PHE [0]")
+
+
+def _warm_font_metrics(measure) -> int:
+    """Call ``measure(s)`` for each warm string; return the count measured.
+
+    Pure and injectable: ``measure`` is any width/bounding callable (in prod
+    ``QFontMetrics.boundingRect``). Best-effort — a per-string failure is
+    swallowed so warming, an optimization, never breaks startup.
+    """
+    n = 0
+    for s in _WARM_STRINGS:
+        try:
+            measure(s)
+            n += 1
+        except Exception:
+            pass
+    return n
+
+
+def _warm_qt(app=None) -> bool:
+    """Warm Qt font metrics against the running QApplication.
+
+    Returns False (no-op) when Qt or a QApplication is unavailable — so headless
+    CI/tests stay green and a bare script run doesn't crash. Any Qt-side failure
+    is swallowed for the same reason.
+    """
+    try:
+        from qtpy.QtGui import QFont, QFontMetrics
+        from qtpy.QtWidgets import QApplication
+
+        if (app or QApplication.instance()) is None:
+            return False
+        _warm_font_metrics(QFontMetrics(QFont()).boundingRect)
+        return True
+    except Exception:
+        return False
+
+
+# NB: napari's label colormap is numba-JIT-compiled the first time a Labels
+# layer is built; under the read-only container squashfs numba couldn't write its
+# cache and recompiled (a ~tens-of-seconds main-thread stall — the "freeze" on
+# first "Show masks") every run. Fixed at the env level with a writable
+# NUMBA_CACHE_DIR in run-napari-dev.sh (compile once, persisted). We do NOT warm
+# it from a background thread: constructing a napari layer off the main thread
+# races napari/vispy/Qt (not thread-safe) and stalled the initial load. With the
+# cache warm the first toggle is ~1.4 s — an opt-in cost, no freeze.
 
 
 # ── widget ────────────────────────────────────────────────────────────────────
@@ -103,34 +351,41 @@ class FieldNavigator(Container):
         self._phe = phe_well
         self._fields = fields
         self._idx = 0
+        self._containers: dict = {}   # tag -> container for the loaded field
 
         self._status = Label(value=f"Field: {fields[0]}  (1/{len(fields)})")
-        self._picker = ComboBox(label="Field", choices=fields, value=fields[0])
+        # ponytail: a LineEdit "go to field" instead of a ComboBox listing all
+        # ~2520 fields — populating that many Qt items stalled startup for tens
+        # of seconds. prev/next + type-a-field covers the same navigation.
+        self._jump = LineEdit(label="Go to field", value=fields[0])
         self._prev = PushButton(text="◀ Prev")
         self._next = PushButton(text="Next ▶")
         self._load = PushButton(text="Load")
+        # Default: minimal view (pheno image + gene overlay). Masks and the SBS
+        # cycle stack are heavy per-layer builds, so they're off by default and
+        # built lazily on first toggle.
+        self._show_sbs = CheckBox(text="Show SBS cycles", value=False)
+        self._show_masks = CheckBox(text="Show masks", value=False)
 
         self._prev.clicked.connect(self._go_prev)
         self._next.clicked.connect(self._go_next)
         self._load.clicked.connect(self._go_load)
-        self._picker.changed.connect(self._on_pick)
+        self._show_sbs.changed.connect(self._toggle_sbs)
+        self._show_masks.changed.connect(self._toggle_masks)
 
         super().__init__(
-            widgets=[self._status, self._picker, self._prev, self._next, self._load],
+            widgets=[self._status, self._jump, self._prev, self._next,
+                     self._load, self._show_sbs, self._show_masks],
             label="Field Navigator",
         )
-
-        # load first field on start
-        self._go_load()
-
-    def _on_pick(self, value):
-        self._idx = self._fields.index(value)
-        self._update_status()
+        # NB: the first field is loaded AFTER the event loop starts (see
+        # __main__), not here — loading before napari.run() blocks the window
+        # from ever painting.
 
     def _update_status(self):
         f = self._fields[self._idx]
         self._status.value = f"Field: {f}  ({self._idx + 1}/{len(self._fields)})"
-        self._picker.value = f
+        self._jump.value = f
 
     def _go_prev(self):
         self._idx = (self._idx - 1) % len(self._fields)
@@ -140,8 +395,51 @@ class FieldNavigator(Container):
         self._idx = (self._idx + 1) % len(self._fields)
         self._update_status()
 
+    def _toggle_sbs(self, value):
+        """Reveal SBS cycles: build them on first show, then just flip visibility.
+
+        SBS layers aren't created at load time (each layer is expensive to build
+        under the software/xpra backend), so the first time it's switched on we
+        build them for the current field (with masks iff the masks toggle is on);
+        afterwards it's a cheap visibility flip.
+        """
+        has_sbs = any(ly.name.startswith("SBS ") for ly in self._viewer.layers)
+        if value and not has_sbs:
+            with _quiet_selection(self._viewer):
+                c = _load_modality(self._viewer, self._sbs, self._fields[self._idx],
+                                   "SBS", visible=True, with_labels=self._show_masks.value)
+            if c is not None:
+                self._containers["SBS"] = c
+        else:
+            for ly in self._viewer.layers:
+                if ly.name.startswith("SBS "):
+                    ly.visible = value
+
+    def _toggle_masks(self, value):
+        """Reveal segmentation masks: build them on first show, then flip visibility.
+
+        Labels are as costly to build as images under the software backend, so
+        they're skipped at load; the first switch-on builds them for every loaded
+        modality's container, afterwards it's a cheap visibility flip.
+        """
+        label_layers = [ly for ly in self._viewer.layers if type(ly).__name__ == "Labels"]
+        if value and not label_layers:
+            with _quiet_selection(self._viewer):
+                for tag, container in self._containers.items():
+                    _add_labels(self._viewer, container, self._fields[self._idx],
+                                tag, visible=True)
+        else:
+            for ly in label_layers:
+                ly.visible = value
+
     def _go_load(self):
-        _load_field(self._viewer, self._sbs, self._phe, self._fields[self._idx])
+        val = str(self._jump.value).strip()
+        if val in self._fields:
+            self._idx = self._fields.index(val)
+        self._update_status()
+        _load_field(self._viewer, self._sbs, self._phe, self._fields[self._idx],
+                    show_sbs=self._show_sbs.value, show_masks=self._show_masks.value,
+                    containers=self._containers)
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
@@ -154,7 +452,15 @@ if __name__ == "__main__":
     print(f"Found {len(fields)} SBS fields (showing first): {fields[:5]}")
 
     viewer = napari.Viewer(title="brieflow sync viewer")
+    # Warm the fontconfig cache now (QApplication exists) so the deferred first
+    # layer's superqt slider controls build hits a warm font path, not a cold scan.
+    _warm_qt()
     nav = FieldNavigator(viewer, sbs_well, phe_well, fields)
     viewer.window.add_dock_widget(nav, area="right", name="Field Navigator")
+
+    # Load the first field once the event loop is running so the (empty) window
+    # paints immediately instead of hanging on a pre-run() load.
+    from qtpy.QtCore import QTimer
+    QTimer.singleShot(200, nav._go_load)
 
     napari.run()
