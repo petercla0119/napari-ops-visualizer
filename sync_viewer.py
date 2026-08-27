@@ -173,6 +173,84 @@ def load_field_matches(parquet_path, field_id, modality):
     return coords, features
 
 
+def load_phe_sbs_matches(parquet_path, field_id):
+    """PHE→SBS identity lookup for one phenotype field.
+
+    Projects only the columns needed for the hover map; never materializes
+    unrelated columns. Returns (coords, identities):
+      coords     — (N,2) float ndarray of (i_0, j_0) phenotype centroids.
+      identities — list of N dicts {"barcode", "gene", "distance"}.
+
+    Tolerant like load_field_matches: bad field id or unreadable file yields
+    empty result + print, never raises.
+    """
+    empty = (np.empty((0, 2), dtype=float), [])
+    field_col = _MODALITY["PHE"][0]  # "tile"
+
+    try:
+        fid = int(field_id)
+    except (TypeError, ValueError):
+        print(f"phe_sbs_matches: non-numeric field {field_id!r} — skipping")
+        return empty
+
+    try:
+        tbl = ds.dataset(str(parquet_path)).to_table(
+            filter=(ds.field(field_col) == fid),
+            columns=["i_0", "j_0", "cell_barcode_1", "gene_symbol_1", "distance"],
+        )
+    except Exception as e:
+        print(f"phe_sbs_matches: cannot read {parquet_path}: {e}")
+        return empty
+
+    df = tbl.to_pandas()
+    if df.empty:
+        return empty
+
+    coords = np.column_stack([df["i_0"].to_numpy(), df["j_0"].to_numpy()]).astype(float)
+    gene = df["gene_symbol_1"].fillna("").astype(str).replace("", "unmapped")
+    bc = df["cell_barcode_1"].fillna("").astype(str).replace("", "unmapped")
+    identities = [
+        {"barcode": bc.iloc[k], "gene": gene.iloc[k], "distance": float(df["distance"].iloc[k])}
+        for k in range(len(df))
+    ]
+    return coords, identities
+
+
+def build_label_identity_map(labels, coords, identities):
+    """Map phenotype label ids → SBS identity dicts by sampling the labels array.
+
+    PURE — no Qt/napari. Samples each PHE centroid in the labels mask; skips
+    background (label == 0) and out-of-bounds centroids.
+
+    # ponytail: two matched centroids inside the same label cell → last write wins;
+    # that ambiguity should be upstream data, not a viewer concern.
+    """
+    mapping = {}
+    if len(coords) == 0:
+        return mapping
+    h, w = labels.shape
+    for k in range(len(coords)):
+        r, c = int(round(coords[k][0])), int(round(coords[k][1]))
+        if r < 0 or r >= h or c < 0 or c >= w:
+            continue
+        lbl = int(labels[r, c])
+        if lbl == 0:
+            continue
+        mapping[lbl] = identities[k]
+    return mapping
+
+
+def cell_identity_status(identity_map, label_id):
+    """Status-bar string for a hovered phenotype label cell. PURE."""
+    if not label_id:
+        return ""
+    ident = identity_map.get(label_id)
+    if ident is None:
+        return f"cell {label_id}: no SBS match"
+    return (f"cell {label_id}: gene={ident['gene']}  "
+            f"barcode={ident['barcode']}  dist={ident['distance']:.2f}")
+
+
 def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible: bool = True):
     """Overlay a store's segmentation labels. On big1 both stores hold
     cells+nuclei (phenotype also identified_cytoplasms). Each label layer builds
@@ -352,6 +430,7 @@ class FieldNavigator(Container):
         self._fields = fields
         self._idx = 0
         self._containers: dict = {}   # tag -> container for the loaded field
+        self._map: dict = {}          # label_id -> SBS identity dict (built on mask show)
 
         self._status = Label(value=f"Field: {fields[0]}  (1/{len(fields)})")
         # ponytail: a LineEdit "go to field" instead of a ComboBox listing all
@@ -428,9 +507,45 @@ class FieldNavigator(Container):
                 for tag, container in self._containers.items():
                     _add_labels(self._viewer, container, self._fields[self._idx],
                                 tag, visible=True)
+            self._attach_cell_identity()
         else:
             for ly in label_layers:
                 ly.visible = value
+
+    def _attach_cell_identity(self):
+        """Attach a hover callback to the PHE cells labels layer that shows SBS identity.
+
+        Enhancement only — wrapped in try/except so a failure here never breaks
+        the mask toggle that called it.
+        """
+        try:
+            layer = next(
+                (ly for ly in self._viewer.layers if ly.name.startswith("PHE cells [")),
+                None,
+            )
+            if layer is None:
+                return
+
+            coords, identities = load_phe_sbs_matches(MERGE_PARQUET, self._fields[self._idx])
+            self._map = build_label_identity_map(np.asarray(layer.data), coords, identities)
+
+            def cb(layer, event):
+                try:
+                    value = layer.get_value(
+                        event.position,
+                        view_direction=event.view_direction,
+                        dims_displayed=event.dims_displayed,
+                        world=True,
+                    )
+                    self._viewer.status = cell_identity_status(
+                        self._map, int(value) if value else 0
+                    )
+                except Exception:
+                    pass
+
+            layer.mouse_move_callbacks.append(cb)
+        except Exception as e:
+            print(f"cell identity hover attach failed: {e}")
 
     def _go_load(self):
         val = str(self._jump.value).strip()
