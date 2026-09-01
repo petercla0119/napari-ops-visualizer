@@ -555,6 +555,9 @@ class FieldNavigator(Container):
         _load_field(self._viewer, self._sbs, self._phe, self._fields[self._idx],
                     show_sbs=self._show_sbs.value, show_masks=self._show_masks.value,
                     containers=self._containers)
+        # _load_field cleared+rebuilt layers, dropping the old hover callback; re-wire it.
+        if self._show_masks.value:
+            self._attach_cell_identity()
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
