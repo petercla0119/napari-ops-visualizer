@@ -26,30 +26,89 @@ from magicgui.widgets import CheckBox, Container, Label, LineEdit, PushButton
 
 # ── paths ──────────────────────────────────────────────────────────────────────
 # ponytail: env-overridable default instead of a config framework — YAGNI until a
-# second dataset actually needs it.
-BASE = Path(os.environ.get(
+# second dataset actually needs it. A gs:// BRIEFLOW_OUTPUT switches the viewer to
+# reading brieflow output straight from a GCS bucket (see run-napari-gcp.sh); any
+# other value is a local/Cheaha filesystem path (the original behavior).
+RAW_BASE = os.environ.get(
     "BRIEFLOW_OUTPUT",
     "/data/project/pmigroup/claire-ops/analysis/big1_analysis/1.5.0/"
     "test-brieflow-analysis/analysis/brieflow_output",
-))
-SBS_ZARR = BASE / "sbs/aligned_1.zarr"
-PHE_ZARR = BASE / "phenotype/aligned_1.zarr"
+)
+IS_GCS = RAW_BASE.startswith("gs://")
 WELL = os.environ.get("WELL", "A/1")
+_MW_ROW, _MW_COL = WELL.split("/")
+
+
+def _plate_from_zarr(zarr_name) -> str:
+    """Merge plate index for an aligned zarr. brieflow couples them:
+    ``phenotype/aligned_4.zarr`` ↔ ``merge/parquets/4/...``. Pull the digits from
+    the zarr basename so the two can't drift; fall back to "1" if none.
+    """
+    base = str(zarr_name).rstrip("/").split("/")[-1]  # e.g. aligned_4.zarr
+    return "".join(c for c in base if c.isdigit()) or "1"
 
 # Merge table with cross-modality matched cells. Path pattern:
 #   BASE/merge/parquets/{plate}/{row}/{col}/merge_final.parquet
-# ponytail: plate hardcoded "1" to match aligned_1.zarr — add a PLATE env if a
-# second plate ever ships.
-_MW_ROW, _MW_COL = WELL.split("/")
-MERGE_PARQUET = Path(os.environ.get(
-    "MERGE_PARQUET",
-    str(BASE / "merge" / "parquets" / "1" / _MW_ROW / _MW_COL / "merge_final.parquet"),
-))
+# ponytail: plate hardcoded "1" — add a PLATE env if a second plate ever ships.
+if IS_GCS:
+    # String joins, not pathlib: Path() collapses the "gs://" double slash. The
+    # GCS plate has no plate/well group metadata (Zarr v3, image groups only at
+    # the field level), so SBS/merge are best-effort siblings; the viewer already
+    # tolerates either being absent. Zarr names default to run 260827; override
+    # per run with SBS_ZARR / PHE_ZARR / MERGE_PARQUET.
+    BASE = RAW_BASE.rstrip("/")
+    SBS_ZARR = os.environ.get("SBS_ZARR", f"{BASE}/sbs/aligned_4.zarr")
+    PHE_ZARR = os.environ.get("PHE_ZARR", f"{BASE}/phenotype/aligned_4.zarr")
+    # A wrong plate = no gene overlay, silently (_add_points is tolerant), so
+    # derive it from the zarr name instead of hardcoding. Override with PLATE.
+    _PLATE = os.environ.get("PLATE", _plate_from_zarr(PHE_ZARR))
+    MERGE_PARQUET = os.environ.get(
+        "MERGE_PARQUET",
+        f"{BASE}/merge/parquets/{_PLATE}/{_MW_ROW}/{_MW_COL}/merge_final.parquet",
+    )
+else:
+    BASE = Path(RAW_BASE)
+    SBS_ZARR = BASE / "sbs/aligned_1.zarr"
+    PHE_ZARR = BASE / "phenotype/aligned_1.zarr"
+    MERGE_PARQUET = Path(os.environ.get(
+        "MERGE_PARQUET",
+        str(BASE / "merge" / "parquets" / "1" / _MW_ROW / _MW_COL / "merge_final.parquet"),
+    ))
 
 
 # ── open plates ───────────────────────────────────────────────────────────────
-def _open_well(zarr_path: Path, well_id: str):
+class _GcsWell:
+    """Duck-typed 'well' for a GCS brieflow zarr that has no plate/well group
+    metadata — only field-level image groups at ``<zarr>/<row>/<col>/<field>``.
+    ``ngio.open_ome_zarr_plate`` can't index it (raises NgioFileNotFound), so we
+    enumerate fields by listing the well prefix and open each field as a
+    standalone OME-Zarr container. Exposes only the slice of the plate-well API
+    the viewer uses: ``.paths()`` and ``.get_image(field)``.
+
+    ``fs`` is injectable for testing; in prod it's a metadata-auth GCSFileSystem
+    (the VM's attached read-only service account).
+    """
+    def __init__(self, zarr_url: str, row: str, col: str, fs=None):
+        if fs is None:
+            import gcsfs
+            fs = gcsfs.GCSFileSystem(token="cloud")
+        self._fs = fs
+        self._url = f"{zarr_url.rstrip('/')}/{row}/{col}"
+        self._prefix = self._url[len("gs://"):]  # gcsfs.ls wants no scheme
+
+    def paths(self) -> list[str]:
+        # Field folders are numeric; ignore any stray metadata objects.
+        return [name for p in self._fs.ls(self._prefix)
+                if (name := p.rstrip("/").split("/")[-1]).isdigit()]
+
+    def get_image(self, field: str):
+        return ngio.open_ome_zarr_container(f"{self._url}/{field}", mode="r")
+
+
+def _open_well(zarr_path, well_id: str):
     row, col = well_id.split("/")
+    if str(zarr_path).startswith("gs://"):
+        return _GcsWell(str(zarr_path), row, col)
     plate = ngio.open_ome_zarr_plate(str(zarr_path), mode="r")
     return plate.get_well(row, col)
 
@@ -563,11 +622,18 @@ class FieldNavigator(Container):
 # ── main ──────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     print("Opening plates...")
-    sbs_well = _open_well(SBS_ZARR, WELL)
     phe_well = _open_well(PHE_ZARR, WELL)
+    # SBS is optional: a GCS run may lack a matching sbs zarr, and the SBS cycle
+    # stack is an opt-in toggle anyway. Don't let a missing SBS store block
+    # startup — fields are driven by phenotype either way.
+    try:
+        sbs_well = _open_well(SBS_ZARR, WELL)
+    except Exception as e:
+        print(f"SBS store unavailable ({e}); SBS toggle disabled")
+        sbs_well = None
 
-    fields = _field_paths(sbs_well)
-    print(f"Found {len(fields)} SBS fields (showing first): {fields[:5]}")
+    fields = _field_paths(phe_well)
+    print(f"Found {len(fields)} phenotype fields (showing first): {fields[:5]}")
 
     viewer = napari.Viewer(title="brieflow sync viewer")
     # Warm the fontconfig cache now (QApplication exists) so the deferred first
