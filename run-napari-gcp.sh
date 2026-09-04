@@ -34,6 +34,12 @@ MERGE_PARQUET=${MERGE_PARQUET:-${BRIEFLOW_OUTPUT}/merge/parquets/4/${_ROW}/${_CO
 # a Retina laptop; raise for a >4K display.
 XPRA_XVFB_SCREEN=${XPRA_XVFB_SCREEN:-3840x2160x24+32}
 
+# Keep the xpra server (and container) alive when the browser tab closes/reloads.
+# The napari-xpra image defaults to exit-with-client=yes, so a reload tears the
+# whole session down and the container exits -> the IAP tunnel then gets
+# "connection refused". "no" lets you reconnect without re-running this script.
+XPRA_EXIT_WITH_CLIENT=${XPRA_EXIT_WITH_CLIENT:-no}
+
 # Persistent numba cache on the VM disk so the label colormap compiles once.
 NUMBA_CACHE=${NUMBA_CACHE:-$HOME/napari-cache/numba}
 mkdir -p "$NUMBA_CACHE"
@@ -44,6 +50,7 @@ docker run -d --name "$CONTAINER" \
     -e "XPRA_PORT=${PORT}" \
     -e "XPRA_START=python3 -u /workspace/sync_viewer.py" \
     -e "XPRA_XVFB_SCREEN=${XPRA_XVFB_SCREEN}" \
+    -e "XPRA_EXIT_WITH_CLIENT=${XPRA_EXIT_WITH_CLIENT}" \
     -e "BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT}" \
     -e "PHE_ZARR=${PHE_ZARR}" \
     -e "SBS_ZARR=${SBS_ZARR}" \

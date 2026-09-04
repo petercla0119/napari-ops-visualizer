@@ -33,3 +33,8 @@ ENV XPRA_START="python3 -u /workspace/sync_viewer.py"
 # pointer event, so napari buttons appear unclickable. 4K covers a Retina laptop
 # (3404x1743 observed) with headroom. Bump if you drive it from a >4K display.
 ENV XPRA_XVFB_SCREEN=3840x2160x24+32
+
+# Keep the server alive when the browser disconnects. Default (exit-with-client)
+# tears the xpra session down on a tab reload, exiting the container so the IAP
+# tunnel then refuses connections. "no" lets the browser reconnect freely.
+ENV XPRA_EXIT_WITH_CLIENT=no
