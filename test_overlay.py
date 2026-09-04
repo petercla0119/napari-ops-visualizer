@@ -181,6 +181,14 @@ def test_slider_resizes_all_points_and_persists(tmp_path, monkeypatch):
     assert sv._POINT_SIZE == 40    # persisted for the next field load
 
 
+def test_phe_match_counts(tmp_path):
+    """Per-tile PHE match counts, so the navigator status can flag empty fields.
+    The fixture has tile 0 -> 1 match, tile 1 -> 2, nothing for other tiles."""
+    counts = sv._phe_match_counts(_merge_for_fields(tmp_path))
+    assert counts == {0: 1, 1: 2}
+    assert counts.get(99, 0) == 0        # a tile with no matches reports 0
+
+
 # ── integration ──────────────────────────────────────────────────────────────
 # A real napari.Viewer(show=False) HARD-ABORTS under pytest in this env
 # ("Fatal Python error: Aborted" in Qt get_qapp), and even in plain Python the

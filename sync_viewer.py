@@ -193,6 +193,20 @@ _MODALITY = {
 }
 
 
+def _phe_match_counts(parquet_path) -> dict:
+    """{tile: n PHE matches} from a single scan of the merge parquet's tile
+    column. Tolerant like the rest of the viewer: any read failure yields {}
+    (all fields report 0) rather than raising."""
+    try:
+        col = _MODALITY["PHE"][0]  # "tile"
+        counts = ds.dataset(str(parquet_path)).to_table(columns=[col]) \
+                   .to_pandas()[col].value_counts()
+        return {int(k): int(v) for k, v in counts.items()}
+    except Exception as e:
+        print(f"PHE match-count scan failed for {parquet_path}: {e}")
+        return {}
+
+
 def load_field_matches(parquet_path, field_id, modality):
     """Matched cells for one field, one modality.
 
@@ -598,6 +612,7 @@ class FieldNavigator(Container):
         self._idx = 0
         self._containers: dict = {}   # tag -> container for the loaded field
         self._map: dict = {}          # label_id -> SBS identity dict (built on mask show)
+        self._phe_counts: dict | None = None  # {tile: n PHE matches}, scanned once, lazily
 
         self._status = Label(value=f"Field: {fields[0]}  (1/{len(fields)})")
         # ponytail: a LineEdit "go to field" instead of a ComboBox listing all
@@ -628,9 +643,22 @@ class FieldNavigator(Container):
         # __main__), not here — loading before napari.run() blocks the window
         # from ever painting.
 
+    def _phe_match_count(self, field) -> int:
+        """PHE matches for a field, from a one-shot cached scan of the merge
+        parquet. Most fields have zero matches (only ~768 tiles do), so showing
+        this lets prev/next skip past empty fields without a load."""
+        if self._phe_counts is None:
+            self._phe_counts = _phe_match_counts(MERGE_PARQUET)
+        try:
+            return self._phe_counts.get(int(field), 0)
+        except (TypeError, ValueError):
+            return 0
+
     def _update_status(self):
         f = self._fields[self._idx]
-        self._status.value = f"Field: {f}  ({self._idx + 1}/{len(self._fields)})"
+        n = self._phe_match_count(f)
+        self._status.value = (f"Field: {f}  ({self._idx + 1}/{len(self._fields)})"
+                              f"  —  {n} PHE matches")
         self._jump.value = f
 
     def _go_prev(self):
