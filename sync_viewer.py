@@ -310,18 +310,107 @@ def cell_identity_status(identity_map, label_id):
             f"barcode={ident['barcode']}  dist={ident['distance']:.2f}")
 
 
+# Highest-res level in an OME-Zarr multiscale group (brieflow writes '0').
+_LEVEL0 = "0"
+
+
+def _squeeze2d(arr):
+    """Drop leading singleton t/c/z axes until a 2D (y, x) array remains."""
+    arr = np.asarray(arr).squeeze()
+    while arr.ndim > 2:
+        arr = arr[0]
+    return arr
+
+
+def _labels_root(tag: str, field: str) -> str:
+    """Path/URL of a field's ``labels/`` group, derived from the module's zarr
+    roots rather than from the ngio container. Independent of ngio internals so
+    it survives the 0.5.12 <-> 1.1.0 API gap: a field container always lives at
+    ``<zarr>/<row>/<col>/<field>`` for both the Cheaha filesystem plate and the
+    GCS field-group layout. gs:// uses string joins (Path collapses "//")."""
+    root = {"PHE": PHE_ZARR, "SBS": SBS_ZARR}[tag]
+    row, col = WELL.split("/")
+    if str(root).startswith("gs://"):
+        return f"{str(root).rstrip('/')}/{row}/{col}/{field}/labels"
+    return str(Path(root) / row / col / field / "labels")
+
+
+def _list_label_dirs(labels_root: str, fs=None) -> list:
+    """Label names read from the STORE (sub-group dirs under ``labels/``), not
+    from ``labels/zarr.json`` -- which brieflow's phenotype output omits. ``fs``
+    (gcsfs-like, ``.ls``) is injectable for tests; gs:// otherwise defaults to a
+    read-only GCSFileSystem, local uses ``os.listdir``. Metadata objects
+    (zarr.json, dotfiles) are filtered out."""
+    try:
+        if str(labels_root).startswith("gs://"):
+            if fs is None:
+                import gcsfs
+                fs = gcsfs.GCSFileSystem(token="cloud")
+            entries = [p.rstrip("/").split("/")[-1]
+                       for p in fs.ls(labels_root[len("gs://"):])]
+        else:
+            entries = os.listdir(labels_root)
+    except Exception as e:
+        print(f"labels dir list failed for {labels_root}: {e}")
+        return []
+    return sorted(n for n in entries
+                  if not n.startswith(".") and n != "zarr.json")
+
+
+def _read_label_direct(labels_root: str, name: str):
+    """Read one label array from ``labels/<name>`` directly via zarr, bypassing
+    ngio's parent-group index (the missing ``labels/zarr.json``). Read-only,
+    never writes. The label is a multiscale group; its highest-res array is at
+    ``/0`` (fall back to a bare array). Works local + gs:// (zarr builds an
+    fsspec/gcsfs store from the gs:// URL; token="cloud" matches _GcsWell).
+    Decoupled from ngio; zarr.open_array auto-detects v2/v3. 2D ndarray or None."""
+    import zarr
+    is_gcs = str(labels_root).startswith("gs://")
+    grp = (f"{labels_root}/{name}" if is_gcs
+           else str(Path(labels_root) / name))
+    kw = {"storage_options": {"token": "cloud"}} if is_gcs else {}
+    for target in (f"{grp}/{_LEVEL0}", grp):
+        try:
+            return _squeeze2d(zarr.open_array(target, mode="r", **kw)[:])
+        except Exception:
+            continue
+    print(f"raw zarr label read failed for {grp}")
+    return None
+
+
 def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible: bool = True):
     """Overlay a store's segmentation labels. On big1 both stores hold
     cells+nuclei (phenotype also identified_cytoplasms). Each label layer builds
-    a Qt controls widget, so this is only called when masks are actually wanted."""
+    a Qt controls widget, so this is only called when masks are actually wanted.
+
+    brieflow's phenotype output writes the label ARRAYS but not the per-field
+    ``labels/zarr.json`` group index (SBS does on some runs; the tdp-gws GCS
+    store omits it for both). With that index missing, ngio's ``list_labels()``
+    yields nothing (0.5.12 even raises, trying to WRITE the index in read-only
+    mode), so no labels load -- issue #1. When that happens we read the label
+    arrays directly off the store (no write). The indexed path is unchanged:
+    names + arrays via ngio."""
+    names = []
     try:
-        for lbl_name in container.list_labels():
-            lbl = container.get_label(name=lbl_name).get_array().squeeze()
-            while lbl.ndim > 2:  # drop leading t/c/z until 2D (y, x)
-                lbl = lbl[0]
-            viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible)
+        names = list(container.list_labels())
     except Exception as e:
-        print(f"{tag} label load failed for field {field}: {e}")
+        print(f"{tag} list_labels failed for field {field}: {e}")
+
+    if names:
+        for lbl_name in names:
+            try:
+                lbl = _squeeze2d(container.get_label(name=lbl_name).get_array())
+                viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible)
+            except Exception as e:
+                print(f"{tag} label '{lbl_name}' load failed for field {field}: {e}")
+        return
+
+    # Fallback: no labels group index -- read the arrays straight off the store.
+    labels_root = _labels_root(tag, field)
+    for lbl_name in _list_label_dirs(labels_root):
+        lbl = _read_label_direct(labels_root, lbl_name)
+        if lbl is not None:
+            viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible)
 
 
 def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = True):
