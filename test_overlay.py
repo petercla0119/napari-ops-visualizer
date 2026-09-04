@@ -151,6 +151,17 @@ def test_bad_modality_raises(merge_parquet):
         sv.load_field_matches(merge_parquet, "5", "XYZ")
 
 
+# ── point size (issue #14) ───────────────────────────────────────────────────
+def test_add_points_uses_module_point_size(tmp_path, monkeypatch):
+    """_add_points reads the module-level _POINT_SIZE so a size chosen in the
+    navigator persists across field loads. No Qt/GL — uses the stub viewer."""
+    monkeypatch.setattr(sv, "MERGE_PARQUET", _merge_for_fields(tmp_path))
+    monkeypatch.setattr(sv, "_POINT_SIZE", 25)
+    viewer = _RecordingViewer()
+    sv._add_points(viewer, "0", "SBS")  # site 0 -> two points
+    assert viewer.layers["SBS matches [0]"].size == 25
+
+
 # ── integration ──────────────────────────────────────────────────────────────
 # A real napari.Viewer(show=False) HARD-ABORTS under pytest in this env
 # ("Fatal Python error: Aborted" in Qt get_qapp), and even in plain Python the
