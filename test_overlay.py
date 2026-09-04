@@ -9,6 +9,7 @@ Run:
 """
 
 import os
+import types
 from pathlib import Path
 
 import numpy as np
@@ -153,13 +154,31 @@ def test_bad_modality_raises(merge_parquet):
 
 # ── point size (issue #14) ───────────────────────────────────────────────────
 def test_add_points_uses_module_point_size(tmp_path, monkeypatch):
-    """_add_points reads the module-level _POINT_SIZE so a size chosen in the
-    navigator persists across field loads. No Qt/GL — uses the stub viewer."""
+    """_add_points reads the module-level _POINT_SIZE so a size chosen via the
+    slider persists across field loads. No Qt/GL — uses the stub viewer."""
     monkeypatch.setattr(sv, "MERGE_PARQUET", _merge_for_fields(tmp_path))
     monkeypatch.setattr(sv, "_POINT_SIZE", 25)
     viewer = _RecordingViewer()
     sv._add_points(viewer, "0", "SBS")  # site 0 -> two points
     assert viewer.layers["SBS matches [0]"].size == 25
+
+
+def test_slider_resizes_all_points_and_persists(tmp_path, monkeypatch):
+    """The layer-controls slider sets current_size; _add_points mirrors that
+    onto size (resizing every point, not just the empty selection) and remembers
+    it in _POINT_SIZE so the next field loads at the chosen size (issue #14)."""
+    monkeypatch.setattr(sv, "MERGE_PARQUET", _merge_for_fields(tmp_path))
+    monkeypatch.setattr(sv, "_POINT_SIZE", 12)
+    viewer = _RecordingViewer()
+    sv._add_points(viewer, "0", "SBS")
+    ly = viewer.layers["SBS matches [0]"]
+    assert ly.size == 12
+
+    ly.current_size = 40           # simulate dragging the slider
+    ly.events.current_size.emit()
+
+    assert ly.size == 40           # ALL points resized, not just the selection
+    assert sv._POINT_SIZE == 40    # persisted for the next field load
 
 
 # ── integration ──────────────────────────────────────────────────────────────
@@ -193,6 +212,38 @@ class _LayerList(list):
         return super().__contains__(key)
 
 
+class _FakeEvent:
+    """Minimal napari EventEmitter: connect callbacks, emit() to fire them."""
+
+    def __init__(self):
+        self._cbs = []
+
+    def connect(self, cb):
+        self._cbs.append(cb)
+
+    def emit(self):
+        for cb in self._cbs:
+            cb(None)
+
+
+class _FakePoints:
+    """Stand-in for a napari Points layer that models the slider-relevant bit:
+    the layer-controls slider sets current_size; _add_points mirrors that onto
+    size. events.current_size.emit() simulates a slider drag."""
+
+    kind = "points"
+
+    def __init__(self, data, name, features, size=10, **kw):
+        self.data = data
+        self.name = name
+        self.features = features
+        self.size = size
+        self.current_size = size
+        self.events = types.SimpleNamespace(current_size=_FakeEvent())
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+
 class _RecordingViewer:
     """Minimal stand-in for napari.Viewer capturing add_* calls, no Qt/GL."""
 
@@ -200,8 +251,6 @@ class _RecordingViewer:
         self.layers = _LayerList()
 
     def _rec(self, kind, data, name, **kw):
-        import types
-
         ly = types.SimpleNamespace(kind=kind, data=data, name=name, **kw)
         self.layers.append(ly)
         return ly
@@ -213,7 +262,9 @@ class _RecordingViewer:
         return self._rec("labels", data, name, **kw)
 
     def add_points(self, data, name=None, features=None, **kw):
-        return self._rec("points", data, name, features=features, **kw)
+        ly = _FakePoints(data, name, features, **kw)
+        self.layers.append(ly)
+        return ly
 
     def reset_view(self):
         pass

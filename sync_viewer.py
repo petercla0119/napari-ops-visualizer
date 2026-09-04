@@ -22,7 +22,7 @@ import napari
 import ngio
 import numpy as np
 import pyarrow.dataset as ds
-from magicgui.widgets import CheckBox, Container, Label, LineEdit, PushButton, SpinBox
+from magicgui.widgets import CheckBox, Container, Label, LineEdit, PushButton
 
 # ── paths ──────────────────────────────────────────────────────────────────────
 # ponytail: env-overridable default instead of a config framework — YAGNI until a
@@ -176,12 +176,12 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True):
 
 
 # ── matched-cell overlay ────────────────────────────────────────────────────────
-# Point size for the matches overlay. Module-level so _add_points (reached deep in
-# the field-load path: _go_load → _load_field → _load_modality → _add_points) can
-# read the navigator's chosen size, and every newly-loaded field inherits it. The
-# FieldNavigator's size control updates it in place.
+# Last point size the user picked via the layer-controls slider, so newly-loaded
+# fields inherit it instead of snapping back to the default (issue #14). Updated
+# in place by the current_size sync wired up in _add_points.
 # ponytail: a module global instead of threading a size param through three call
-# layers — same effect, far smaller diff.
+# layers (_go_load → _load_field → _load_modality → _add_points) — same effect,
+# far smaller diff.
 _POINT_SIZE = 12
 
 # Suffix convention is verified-inverted: _0 = PHENOTYPE, _1 = SBS.
@@ -428,7 +428,7 @@ def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = Tru
     try:
         coords, feats = load_field_matches(MERGE_PARQUET, field, tag)
         if len(coords):
-            viewer.add_points(
+            layer = viewer.add_points(
                 coords,
                 name=f"{tag} matches [{field}]",
                 features=feats,
@@ -437,6 +437,17 @@ def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = Tru
                 size=_POINT_SIZE,
                 visible=visible,
             )
+            # Make the layer-controls "point size" slider resize EVERY point.
+            # The slider only sets current_size, which napari applies to the
+            # selection (empty here) + next-added point, so it looks dead on our
+            # programmatically-added points (issue #14). Mirror current_size onto
+            # size (a scalar broadcasts to all points) and remember it so the
+            # next field loads at the chosen size.
+            def _sync_size(event, ly=layer):
+                global _POINT_SIZE
+                _POINT_SIZE = ly.current_size
+                ly.size = ly.current_size
+            layer.events.current_size.connect(_sync_size)
     except Exception as e:
         print(f"{tag} matches load failed for field {field}: {e}")
 
@@ -601,23 +612,16 @@ class FieldNavigator(Container):
         # built lazily on first toggle.
         self._show_sbs = CheckBox(text="Show SBS cycles", value=False)
         self._show_masks = CheckBox(text="Show masks", value=False)
-        # napari's built-in point-size slider only resizes SELECTED points; the
-        # matches points are added programmatically and never selected, so it
-        # appears dead (issue #14). This control sets layer.size to a scalar,
-        # which resizes the whole array, and persists via _POINT_SIZE.
-        self._point_size = SpinBox(label="Point size", value=_POINT_SIZE, min=1, max=100)
 
         self._prev.clicked.connect(self._go_prev)
         self._next.clicked.connect(self._go_next)
         self._load.clicked.connect(self._go_load)
         self._show_sbs.changed.connect(self._toggle_sbs)
         self._show_masks.changed.connect(self._toggle_masks)
-        self._point_size.changed.connect(self._set_point_size)
 
         super().__init__(
             widgets=[self._status, self._jump, self._prev, self._next,
-                     self._load, self._show_sbs, self._show_masks,
-                     self._point_size],
+                     self._load, self._show_sbs, self._show_masks],
             label="Field Navigator",
         )
         # NB: the first field is loaded AFTER the event loop starts (see
@@ -656,20 +660,6 @@ class FieldNavigator(Container):
             for ly in self._viewer.layers:
                 if ly.name.startswith("SBS "):
                     ly.visible = value
-
-    def _set_point_size(self, value):
-        """Resize every loaded matches Points layer and persist for later fields.
-
-        Setting layer.size to a scalar resizes ALL existing points (unlike the
-        built-in slider, which only touches the selection). Cheap: an in-place
-        attribute set, no per-layer Qt rebuild. Updating _POINT_SIZE makes newly
-        loaded fields inherit the chosen size.
-        """
-        global _POINT_SIZE
-        _POINT_SIZE = value
-        for ly in self._viewer.layers:
-            if type(ly).__name__ == "Points":
-                ly.size = value
 
     def _toggle_masks(self, value):
         """Reveal segmentation masks: build them on first show, then flip visibility.
