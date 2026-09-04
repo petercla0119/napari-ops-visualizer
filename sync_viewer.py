@@ -176,6 +176,14 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True):
 
 
 # ── matched-cell overlay ────────────────────────────────────────────────────────
+# Last point size the user picked via the layer-controls slider, so newly-loaded
+# fields inherit it instead of snapping back to the default (issue #14). Updated
+# in place by the current_size sync wired up in _add_points.
+# ponytail: a module global instead of threading a size param through three call
+# layers (_go_load → _load_field → _load_modality → _add_points) — same effect,
+# far smaller diff.
+_POINT_SIZE = 12
+
 # Suffix convention is verified-inverted: _0 = PHENOTYPE, _1 = SBS.
 # (field_col, i_col, j_col, barcode_col, gene_col). `mapped_single_gene` is a
 # bool flag, NOT the gene name — colour by gene_symbol_{0,1} instead.
@@ -183,6 +191,20 @@ _MODALITY = {
     "SBS": ("site", "i_1", "j_1", "cell_barcode_1", "gene_symbol_1"),
     "PHE": ("tile", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0"),
 }
+
+
+def _phe_match_counts(parquet_path) -> dict:
+    """{tile: n PHE matches} from a single scan of the merge parquet's tile
+    column. Tolerant like the rest of the viewer: any read failure yields {}
+    (all fields report 0) rather than raising."""
+    try:
+        col = _MODALITY["PHE"][0]  # "tile"
+        counts = ds.dataset(str(parquet_path)).to_table(columns=[col]) \
+                   .to_pandas()[col].value_counts()
+        return {int(k): int(v) for k, v in counts.items()}
+    except Exception as e:
+        print(f"PHE match-count scan failed for {parquet_path}: {e}")
+        return {}
 
 
 def load_field_matches(parquet_path, field_id, modality):
@@ -420,15 +442,26 @@ def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = Tru
     try:
         coords, feats = load_field_matches(MERGE_PARQUET, field, tag)
         if len(coords):
-            viewer.add_points(
+            layer = viewer.add_points(
                 coords,
                 name=f"{tag} matches [{field}]",
                 features=feats,
                 face_color="gene",
                 face_color_cycle=_PALETTE,
-                size=12,
+                size=_POINT_SIZE,
                 visible=visible,
             )
+            # Make the layer-controls "point size" slider resize EVERY point.
+            # The slider only sets current_size, which napari applies to the
+            # selection (empty here) + next-added point, so it looks dead on our
+            # programmatically-added points (issue #14). Mirror current_size onto
+            # size (a scalar broadcasts to all points) and remember it so the
+            # next field loads at the chosen size.
+            def _sync_size(event, ly=layer):
+                global _POINT_SIZE
+                _POINT_SIZE = ly.current_size
+                ly.size = ly.current_size
+            layer.events.current_size.connect(_sync_size)
     except Exception as e:
         print(f"{tag} matches load failed for field {field}: {e}")
 
@@ -579,6 +612,7 @@ class FieldNavigator(Container):
         self._idx = 0
         self._containers: dict = {}   # tag -> container for the loaded field
         self._map: dict = {}          # label_id -> SBS identity dict (built on mask show)
+        self._phe_counts: dict | None = None  # {tile: n PHE matches}, scanned once, lazily
 
         self._status = Label(value=f"Field: {fields[0]}  (1/{len(fields)})")
         # ponytail: a LineEdit "go to field" instead of a ComboBox listing all
@@ -609,9 +643,22 @@ class FieldNavigator(Container):
         # __main__), not here — loading before napari.run() blocks the window
         # from ever painting.
 
+    def _phe_match_count(self, field) -> int:
+        """PHE matches for a field, from a one-shot cached scan of the merge
+        parquet. Most fields have zero matches (only ~768 tiles do), so showing
+        this lets prev/next skip past empty fields without a load."""
+        if self._phe_counts is None:
+            self._phe_counts = _phe_match_counts(MERGE_PARQUET)
+        try:
+            return self._phe_counts.get(int(field), 0)
+        except (TypeError, ValueError):
+            return 0
+
     def _update_status(self):
         f = self._fields[self._idx]
-        self._status.value = f"Field: {f}  ({self._idx + 1}/{len(self._fields)})"
+        n = self._phe_match_count(f)
+        self._status.value = (f"Field: {f}  ({self._idx + 1}/{len(self._fields)})"
+                              f"  —  {n} PHE matches")
         self._jump.value = f
 
     def _go_prev(self):
