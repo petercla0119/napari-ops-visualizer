@@ -33,6 +33,20 @@ mkdir -p "$NUMBA_CACHE_DIR"
 
 module load Singularity/3.5.2-GCC-5.4.0-2.26
 
+# Stage the container onto node-local disk. Reading the squashfs .sif over GPFS
+# makes napari/Qt startup crawl (~16 MB/s, page-cache thrashing -> the GUI window
+# can take 10+ min to appear). Copying to /local (node SSD) once makes container
+# reads local. Falls back to the GPFS .sif if staging fails.
+SIF=$DEV/napari-xpra-dev.sif
+LOCAL_DIR=/local/$USER
+if mkdir -p "$LOCAL_DIR" 2>/dev/null && cp "$SIF" "$LOCAL_DIR/napari-dev-$SLURM_JOB_ID.sif" 2>/dev/null; then
+  SIF=$LOCAL_DIR/napari-dev-$SLURM_JOB_ID.sif
+  trap 'rm -f "$SIF"' EXIT
+  echo "Staged container to $SIF (node-local)"
+else
+  echo "WARN: could not stage to /local; reading .sif from GPFS (slow startup)"
+fi
+
 NODE=$(hostname)
 CONNECT_FILE=$DEV/napari_dev_connect_${SLURM_JOB_ID}.txt
 cat > "$CONNECT_FILE" << EOF
@@ -61,4 +75,4 @@ else
   CMD="python3 -u $VIEWER"
 fi
 
-singularity exec   -B /data/user/$USER:/data/user/$USER   -B $DATA:$DATA   $DEV/napari-xpra-dev.sif   xpra start     --bind-tcp=0.0.0.0:9877     --html=on     --exit-with-client=no     --exit-with-children=no     --daemon=no     --resize-display=no     --dpi=96     --start="$CMD"
+singularity exec   -B /data/user/$USER:/data/user/$USER   -B $DATA:$DATA   $SIF   xpra start     --bind-tcp=0.0.0.0:9877     --html=on     --exit-with-client=no     --exit-with-children=no     --daemon=no     --resize-display=no     --dpi=96     --start="$CMD"
