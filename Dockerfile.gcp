@@ -1,0 +1,35 @@
+# napari + Xpra image for viewing brieflow OPS zarr straight from a GCS bucket.
+# Built on napari's official xpra image (Xvfb + Xpra + napari preconfigured);
+# we add the GCS/zarr/ngio stack + the viewer. Launch with run-napari-gcp.sh.
+#
+# ponytail: no multi-stage build, no version pins beyond ngio — this is a dev
+# viewer image, not a reproducible release. Pin the rest when it actually drifts.
+FROM ghcr.io/napari/napari-xpra:latest
+
+# ngio 1.1.0 is the version the GCS container-per-field reader was verified
+# against on the VM. The plate API in 0.5.x can't index these metadata-less
+# brieflow plates, so sync_viewer.py opens each field container directly.
+RUN python3 -m pip install --no-cache-dir \
+    "ngio==1.1.0" \
+    gcsfs \
+    fsspec \
+    zarr \
+    "dask[array]" \
+    pyarrow \
+    pandas
+
+WORKDIR /workspace
+COPY sync_viewer.py /workspace/sync_viewer.py
+
+# The napari-xpra entrypoint runs $XPRA_START inside the Xpra session and serves
+# the browser client on $XPRA_PORT (published by run-napari-gcp.sh).
+ENV XPRA_PORT=9877
+ENV XPRA_START="python3 -u /workspace/sync_viewer.py"
+
+# Xvfb framebuffer must be at least as large as the client's browser viewport, or
+# the HTML5 client's "remote resize" request fails (can't add a RandR mode bigger
+# than the framebuffer -> BadMatch). Server then stays 1920x1080 while the client
+# canvas is sized for its real resolution; the dimension mismatch offsets every
+# pointer event, so napari buttons appear unclickable. 4K covers a Retina laptop
+# (3404x1743 observed) with headroom. Bump if you drive it from a >4K display.
+ENV XPRA_XVFB_SCREEN=3840x2160x24+32
