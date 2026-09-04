@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Launch the brieflow GCS napari viewer on the GCP VM. Docker analogue of the
+# Cheaha run-napari-dev.sh: no Singularity/SIF-staging/module-load (Docker's
+# image cache replaces them), but keeps the persistent numba cache so napari's
+# label colormap JIT-compiles once (else "Show masks" freezes on every start).
+# Reads zarr from GCS via the VM's attached read-only service account.
+#
+# Build once on the VM:   docker build -f Dockerfile.gcp -t napari-gcp:dev .
+# Then:                    ./run-napari-gcp.sh
+# Reach it from your Mac with an IAP SSH -L 9877 tunnel (printed at the end).
+set -euo pipefail
+
+IMAGE=${IMAGE:-napari-gcp:dev}
+CONTAINER=${CONTAINER:-napari-viewer}
+PORT=${PORT:-9877}
+ZONE=${ZONE:-us-central1-c}
+PROJECT=${PROJECT:-uab-pmi-bdf}
+VM=${VM:-napari-viewer}
+
+# Bucket path the viewer derives all modalities from (gs:// => GCS mode).
+BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT:-gs://broad-brieflow-output-us-c1/260827/brieflow_output}
+# Exact zarrs + merge parquet (run 260827, plate 4 — confirmed via gsutil ls).
+# The SBS cycle stack + gene overlay come from these; sync_viewer tolerates any
+# being absent. Plate index tracks the aligned index (aligned_4 ↔ parquets/4).
+PHE_ZARR=${PHE_ZARR:-${BRIEFLOW_OUTPUT}/phenotype/aligned_4.zarr}
+SBS_ZARR=${SBS_ZARR:-${BRIEFLOW_OUTPUT}/sbs/aligned_4.zarr}
+WELL=${WELL:-A/1}
+_ROW=${WELL%/*}; _COL=${WELL#*/}
+MERGE_PARQUET=${MERGE_PARQUET:-${BRIEFLOW_OUTPUT}/merge/parquets/4/${_ROW}/${_COL}/merge_final.parquet}
+
+# Xvfb framebuffer size. Must be >= the browser's device-pixel viewport or the
+# HTML5 client's remote-resize fails (BadMatch), leaving a server/client size
+# mismatch that offsets the pointer -> napari buttons seem unclickable. 4K covers
+# a Retina laptop; raise for a >4K display.
+XPRA_XVFB_SCREEN=${XPRA_XVFB_SCREEN:-3840x2160x24+32}
+
+# Persistent numba cache on the VM disk so the label colormap compiles once.
+NUMBA_CACHE=${NUMBA_CACHE:-$HOME/napari-cache/numba}
+mkdir -p "$NUMBA_CACHE"
+
+docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+docker run -d --name "$CONTAINER" \
+    -p "127.0.0.1:${PORT}:${PORT}" \
+    -e "XPRA_PORT=${PORT}" \
+    -e "XPRA_START=python3 -u /workspace/sync_viewer.py" \
+    -e "XPRA_XVFB_SCREEN=${XPRA_XVFB_SCREEN}" \
+    -e "BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT}" \
+    -e "PHE_ZARR=${PHE_ZARR}" \
+    -e "SBS_ZARR=${SBS_ZARR}" \
+    -e "MERGE_PARQUET=${MERGE_PARQUET}" \
+    -e "WELL=${WELL}" \
+    -e "NUMBA_CACHE_DIR=/cache/numba" \
+    -v "${NUMBA_CACHE}:/cache/numba" \
+    "$IMAGE"
+
+echo "Started $CONTAINER on 127.0.0.1:${PORT}."
+echo "Follow startup:  docker logs -f ${CONTAINER}"
+echo
+echo "Tunnel from your Mac (separate terminal):"
+echo "  gcloud compute ssh ${VM} --project=${PROJECT} --zone=${ZONE} \\"
+echo "      --tunnel-through-iap -- -N -L ${PORT}:localhost:${PORT}"
+echo "Then open http://localhost:${PORT}"
