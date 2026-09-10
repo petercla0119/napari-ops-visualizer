@@ -50,7 +50,8 @@ def _plate_from_zarr(zarr_name) -> str:
 
 # Merge table with cross-modality matched cells. Path pattern:
 #   BASE/merge/parquets/{plate}/{row}/{col}/merge_final.parquet
-# ponytail: plate hardcoded "1" — add a PLATE env if a second plate ever ships.
+# Plate index is derived from the aligned-zarr name in both branches and is
+# overridable via PLATE / MERGE_PARQUET; env vars win throughout.
 if IS_GCS:
     # String joins, not pathlib: Path() collapses the "gs://" double slash. The
     # GCS plate has no plate/well group metadata (Zarr v3, image groups only at
@@ -68,12 +69,16 @@ if IS_GCS:
         f"{BASE}/merge/parquets/{_PLATE}/{_MW_ROW}/{_MW_COL}/merge_final.parquet",
     )
 else:
+    # Honor the same SBS_ZARR / PHE_ZARR / MERGE_PARQUET / PLATE overrides as the
+    # GCS branch so a local mount can point at any plate (e.g. /mnt/brieflow plates
+    # 4+5). Default stays aligned_1 for the original single-plate Cheaha layout.
     BASE = Path(RAW_BASE)
-    SBS_ZARR = BASE / "sbs/aligned_1.zarr"
-    PHE_ZARR = BASE / "phenotype/aligned_1.zarr"
+    SBS_ZARR = Path(os.environ.get("SBS_ZARR", str(BASE / "sbs/aligned_1.zarr")))
+    PHE_ZARR = Path(os.environ.get("PHE_ZARR", str(BASE / "phenotype/aligned_1.zarr")))
+    _PLATE = os.environ.get("PLATE", _plate_from_zarr(PHE_ZARR))
     MERGE_PARQUET = Path(os.environ.get(
         "MERGE_PARQUET",
-        str(BASE / "merge" / "parquets" / "1" / _MW_ROW / _MW_COL / "merge_final.parquet"),
+        str(BASE / "merge" / "parquets" / _PLATE / _MW_ROW / _MW_COL / "merge_final.parquet"),
     ))
 
 
