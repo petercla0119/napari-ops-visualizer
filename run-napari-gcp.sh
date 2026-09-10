@@ -44,6 +44,14 @@ XPRA_EXIT_WITH_CLIENT=${XPRA_EXIT_WITH_CLIENT:-no}
 NUMBA_CACHE=${NUMBA_CACHE:-$HOME/napari-cache/numba}
 mkdir -p "$NUMBA_CACHE"
 
+# Local-disk mode: when BRIEFLOW_OUTPUT is a filesystem path (not gs://), bind-mount
+# it read-only at the same in-container path so the viewer reads it directly.
+DATA_MOUNT=()
+case "$BRIEFLOW_OUTPUT" in
+  gs://*) : ;;
+  *) DATA_MOUNT=(-v "${BRIEFLOW_OUTPUT}:${BRIEFLOW_OUTPUT}:ro") ;;
+esac
+
 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 docker run -d --name "$CONTAINER" \
     -p "127.0.0.1:${PORT}:${PORT}" \
@@ -58,6 +66,7 @@ docker run -d --name "$CONTAINER" \
     -e "WELL=${WELL}" \
     -e "NUMBA_CACHE_DIR=/cache/numba" \
     -v "${NUMBA_CACHE}:/cache/numba" \
+    "${DATA_MOUNT[@]}" \
     "$IMAGE"
 
 echo "Started $CONTAINER on 127.0.0.1:${PORT}."

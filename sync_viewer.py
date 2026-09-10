@@ -22,6 +22,7 @@ import napari
 import ngio
 import numpy as np
 import pyarrow.dataset as ds
+from ngio.utils import NgioFileNotFoundError
 from magicgui.widgets import CheckBox, Container, Label, LineEdit, PushButton
 
 # ── paths ──────────────────────────────────────────────────────────────────────
@@ -49,7 +50,8 @@ def _plate_from_zarr(zarr_name) -> str:
 
 # Merge table with cross-modality matched cells. Path pattern:
 #   BASE/merge/parquets/{plate}/{row}/{col}/merge_final.parquet
-# ponytail: plate hardcoded "1" — add a PLATE env if a second plate ever ships.
+# Plate index is derived from the aligned-zarr name in both branches and is
+# overridable via PLATE / MERGE_PARQUET; env vars win throughout.
 if IS_GCS:
     # String joins, not pathlib: Path() collapses the "gs://" double slash. The
     # GCS plate has no plate/well group metadata (Zarr v3, image groups only at
@@ -67,34 +69,47 @@ if IS_GCS:
         f"{BASE}/merge/parquets/{_PLATE}/{_MW_ROW}/{_MW_COL}/merge_final.parquet",
     )
 else:
+    # Honor the same SBS_ZARR / PHE_ZARR / MERGE_PARQUET / PLATE overrides as the
+    # GCS branch so a local mount can point at any plate (e.g. /mnt/brieflow plates
+    # 4+5). Default stays aligned_1 for the original single-plate Cheaha layout.
     BASE = Path(RAW_BASE)
-    SBS_ZARR = BASE / "sbs/aligned_1.zarr"
-    PHE_ZARR = BASE / "phenotype/aligned_1.zarr"
+    SBS_ZARR = Path(os.environ.get("SBS_ZARR", str(BASE / "sbs/aligned_1.zarr")))
+    PHE_ZARR = Path(os.environ.get("PHE_ZARR", str(BASE / "phenotype/aligned_1.zarr")))
+    _PLATE = os.environ.get("PLATE", _plate_from_zarr(PHE_ZARR))
     MERGE_PARQUET = Path(os.environ.get(
         "MERGE_PARQUET",
-        str(BASE / "merge" / "parquets" / "1" / _MW_ROW / _MW_COL / "merge_final.parquet"),
+        str(BASE / "merge" / "parquets" / _PLATE / _MW_ROW / _MW_COL / "merge_final.parquet"),
     ))
 
 
 # ── open plates ───────────────────────────────────────────────────────────────
-class _GcsWell:
-    """Duck-typed 'well' for a GCS brieflow zarr that has no plate/well group
+class _FieldWell:
+    """Duck-typed 'well' for a brieflow zarr that has no plate/well group
     metadata — only field-level image groups at ``<zarr>/<row>/<col>/<field>``.
-    ``ngio.open_ome_zarr_plate`` can't index it (raises NgioFileNotFound), so we
-    enumerate fields by listing the well prefix and open each field as a
+    ``ngio.open_ome_zarr_plate`` can't index it (raises NgioFileNotFoundError),
+    so we enumerate fields by listing the well prefix and open each field as a
     standalone OME-Zarr container. Exposes only the slice of the plate-well API
     the viewer uses: ``.paths()`` and ``.get_image(field)``.
 
-    ``fs`` is injectable for testing; in prod it's a metadata-auth GCSFileSystem
-    (the VM's attached read-only service account).
+    Path-agnostic: ``fsspec.core.url_to_fs`` picks the backend from the URL, so
+    gs:// (gcsfs) and local (LocalFileSystem) both work with no branching here —
+    the metadata-less brieflow layout is identical on both. ``fs`` is injectable
+    for testing (a fake gcsfs-like ``.ls``).
     """
     def __init__(self, zarr_url: str, row: str, col: str, fs=None):
+        self._url = f"{str(zarr_url).rstrip('/')}/{row}/{col}"
         if fs is None:
-            import gcsfs
-            fs = gcsfs.GCSFileSystem(token="cloud")
-        self._fs = fs
-        self._url = f"{zarr_url.rstrip('/')}/{row}/{col}"
-        self._prefix = self._url[len("gs://"):]  # gcsfs.ls wants no scheme
+            import fsspec
+            # url_to_fs strips the scheme and returns the right fs for gs://
+            # (gcsfs) or local; string-joined URL above keeps gs:// double slash.
+            # token="cloud" only matters to gcsfs (the VM's read-only SA).
+            so = {"token": "cloud"} if self._url.startswith("gs://") else {}
+            self._fs, self._prefix = fsspec.core.url_to_fs(self._url, **so)
+        else:
+            # Injected fake fs (tests): mirror gcsfs.ls's scheme-less prefix.
+            self._fs = fs
+            self._prefix = (self._url[len("gs://"):]
+                            if self._url.startswith("gs://") else self._url)
 
     def paths(self) -> list[str]:
         # Field folders are numeric; ignore any stray metadata objects.
@@ -106,11 +121,19 @@ class _GcsWell:
 
 
 def _open_well(zarr_path, well_id: str):
+    """Open a well, tolerating brieflow stores with no plate/well metadata.
+
+    The real distinction is has-plate-metadata vs not, not gs-vs-local: try the
+    indexed ``open_ome_zarr_plate`` first; on NgioFileNotFoundError (its
+    documented failure on a metadata-less store) fall back to the path-agnostic
+    duck-well. Covers gs:// and local brieflow stores plus real plate stores.
+    """
     row, col = well_id.split("/")
-    if str(zarr_path).startswith("gs://"):
-        return _GcsWell(str(zarr_path), row, col)
-    plate = ngio.open_ome_zarr_plate(str(zarr_path), mode="r")
-    return plate.get_well(row, col)
+    try:
+        plate = ngio.open_ome_zarr_plate(str(zarr_path), mode="r")
+        return plate.get_well(row, col)
+    except NgioFileNotFoundError:
+        return _FieldWell(str(zarr_path), row, col)
 
 
 def _field_paths(well) -> list[str]:
@@ -348,30 +371,25 @@ def _labels_root(tag: str, field: str) -> str:
     """Path/URL of a field's ``labels/`` group, derived from the module's zarr
     roots rather than from the ngio container. Independent of ngio internals so
     it survives the 0.5.12 <-> 1.1.0 API gap: a field container always lives at
-    ``<zarr>/<row>/<col>/<field>`` for both the Cheaha filesystem plate and the
-    GCS field-group layout. gs:// uses string joins (Path collapses "//")."""
+    ``<zarr>/<row>/<col>/<field>`` for both the filesystem plate and the
+    metadata-less field-group layout. String join (not Path) so it works for
+    gs:// too — Path would collapse the "//"; a local path string is valid as-is."""
     root = {"PHE": PHE_ZARR, "SBS": SBS_ZARR}[tag]
     row, col = WELL.split("/")
-    if str(root).startswith("gs://"):
-        return f"{str(root).rstrip('/')}/{row}/{col}/{field}/labels"
-    return str(Path(root) / row / col / field / "labels")
+    return f"{str(root).rstrip('/')}/{row}/{col}/{field}/labels"
 
 
 def _list_label_dirs(labels_root: str, fs=None) -> list:
     """Label names read from the STORE (sub-group dirs under ``labels/``), not
-    from ``labels/zarr.json`` -- which brieflow's phenotype output omits. ``fs``
-    (gcsfs-like, ``.ls``) is injectable for tests; gs:// otherwise defaults to a
-    read-only GCSFileSystem, local uses ``os.listdir``. Metadata objects
-    (zarr.json, dotfiles) are filtered out."""
+    from ``labels/zarr.json`` -- which brieflow's phenotype output omits. Listed
+    via fsspec so gs:// (gcsfs) and local both work with no branching; ``fs`` is
+    injectable for tests. Metadata objects (zarr.json, dotfiles) are filtered."""
     try:
-        if str(labels_root).startswith("gs://"):
-            if fs is None:
-                import gcsfs
-                fs = gcsfs.GCSFileSystem(token="cloud")
-            entries = [p.rstrip("/").split("/")[-1]
-                       for p in fs.ls(labels_root[len("gs://"):])]
-        else:
-            entries = os.listdir(labels_root)
+        if fs is None:
+            import fsspec
+            so = {"token": "cloud"} if str(labels_root).startswith("gs://") else {}
+            fs, labels_root = fsspec.core.url_to_fs(str(labels_root), **so)
+        entries = [p.rstrip("/").split("/")[-1] for p in fs.ls(labels_root)]
     except Exception as e:
         print(f"labels dir list failed for {labels_root}: {e}")
         return []
@@ -384,12 +402,12 @@ def _read_label_direct(labels_root: str, name: str):
     ngio's parent-group index (the missing ``labels/zarr.json``). Read-only,
     never writes. The label is a multiscale group; its highest-res array is at
     ``/0`` (fall back to a bare array). Works local + gs:// (zarr builds an
-    fsspec/gcsfs store from the gs:// URL; token="cloud" matches _GcsWell).
+    fsspec/gcsfs store from the gs:// URL; token="cloud" matches _FieldWell).
     Decoupled from ngio; zarr.open_array auto-detects v2/v3. 2D ndarray or None."""
     import zarr
     is_gcs = str(labels_root).startswith("gs://")
-    grp = (f"{labels_root}/{name}" if is_gcs
-           else str(Path(labels_root) / name))
+    # String join (not Path) so the same build serves gs:// and local.
+    grp = f"{str(labels_root).rstrip('/')}/{name}"
     kw = {"storage_options": {"token": "cloud"}} if is_gcs else {}
     for target in (f"{grp}/{_LEVEL0}", grp):
         try:

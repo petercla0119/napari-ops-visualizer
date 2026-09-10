@@ -1,11 +1,13 @@
-"""Tests for the GCS field-enumeration path (Phase 5 port).
+"""Tests for the metadata-less field-enumeration path (Phase 5 port).
 
-The GCS brieflow zarr has no plate/well group metadata, so sync_viewer opens
-each field container directly and enumerates fields by listing the well prefix.
-The only non-trivial new logic is `_GcsWell.paths()` — filter to numeric field
-folders, drop stray metadata objects — feeding `_field_paths()`'s int sort.
+A brieflow zarr with no plate/well group metadata (gs:// or local) makes
+sync_viewer open each field container directly and enumerate fields by listing
+the well prefix. The only non-trivial new logic is `_FieldWell.paths()` —
+filter to numeric field folders, drop stray metadata objects — feeding
+`_field_paths()`'s int sort.
 
-`fs` is injected (a fake) so this needs no network, no gcsfs, no ngio call.
+`fs` is injected (a fake) for the gs:// cases so they need no network, no
+gcsfs, no ngio call; the local case (test_local.py) uses a real tmp_path store.
 
 Run:
     python -m pytest -q test_gcs.py
@@ -26,7 +28,7 @@ class _FakeFS:
 def test_gcs_well_paths_filters_and_sorts():
     # well listing mixes numeric field folders with metadata objects
     fs = _FakeFS(["2", "10", "1", "labels", ".zgroup", "zarr.json"])
-    well = sv._GcsWell("gs://b/x.zarr", "A", "1", fs=fs)
+    well = sv._FieldWell("gs://b/x.zarr", "A", "1", fs=fs)
     # trailing-slash-tolerant, scheme stripped for gcsfs
     assert well._prefix == "b/x.zarr/A/1"
     # numeric only, and _field_paths sorts by int (not lexicographically)
@@ -34,7 +36,7 @@ def test_gcs_well_paths_filters_and_sorts():
 
 
 def test_gcs_well_empty():
-    well = sv._GcsWell("gs://b/x.zarr", "A", "1", fs=_FakeFS(["labels", "zarr.json"]))
+    well = sv._FieldWell("gs://b/x.zarr", "A", "1", fs=_FakeFS(["labels", "zarr.json"]))
     assert well.paths() == []
 
 
