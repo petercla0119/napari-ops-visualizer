@@ -1,0 +1,110 @@
+"""Tests for the issue #7 channel picker label/metadata resolution.
+
+Two things must hold, on real stores and the ones that predate brieflow #10/#42:
+  1. `_channel_labels` — PURE marker->full_label->name->c{i} preference order,
+     mirroring brieflow's `_marker_labels_by_index`.
+  2. `_channel_display` — prefers plate-root `channels_metadata`, but GRACEFULLY
+     FALLS BACK to the per-field `ome.omero.channels` labels+colors when the
+     plate root has no `channels_metadata` (the case for ALL current data), and
+     never crashes when neither is present.
+
+Uses real tmp_path zarr.json files (no fake fs) so `_read_zarr_attrs` exercises
+the actual fsspec LocalFileSystem path end to end, like test_local.py.
+
+Run:
+    python -m pytest -q test_channels.py
+"""
+
+import json
+
+import sync_viewer as sv
+
+
+# ── 1. pure label mapping ────────────────────────────────────────────────────
+def test_channel_labels_marker_preference():
+    # marker wins; unlisted indices fill with c{i} (plan example)
+    cm = [{"name": "COXIV", "index": 1, "biological_annotation": {"marker": "COXIV"}}]
+    assert sv._channel_labels(cm, 3) == ["c0", "COXIV", "c2"]
+
+
+def test_channel_labels_full_label_then_name_fallback():
+    cm = [
+        {"index": 0, "name": "DAPI", "biological_annotation": {"full_label": "DNA (DAPI)"}},
+        {"index": 1, "name": "GFP"},  # no biological_annotation -> name
+        {"index": 2, "name": "x", "biological_annotation": {}},  # empty ann -> name
+    ]
+    assert sv._channel_labels(cm, 3) == ["DNA (DAPI)", "GFP", "x"]
+
+
+def test_channel_labels_empty_and_out_of_range():
+    assert sv._channel_labels([], 2) == ["c0", "c1"]
+    # index outside 0..n is ignored, no crash
+    assert sv._channel_labels([{"index": 9, "name": "z"}], 2) == ["c0", "c1"]
+
+
+# ── 2. metadata resolution + fallback ────────────────────────────────────────
+def _write_attrs(path, attrs):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"zarr_format": 3, "attributes": attrs}))
+
+
+def test_channel_display_prefers_plate_metadata(tmp_path):
+    root = tmp_path / "aligned_4.zarr"
+    _write_attrs(root / "zarr.json", {"channels_metadata": [
+        {"index": 0, "name": "DAPI", "color": "0000FF",
+         "biological_annotation": {"marker": "DAPI"}},
+        {"index": 1, "name": "c1", "color": "00FF00",
+         "biological_annotation": {"marker": "COXIV"}},
+    ]})
+    field_url = str(root / "A" / "1" / "0")  # no omero written -> must not be needed
+    labels, colors = sv._channel_display(str(root), field_url, 2)
+    assert labels == ["DAPI", "COXIV"]
+    assert colors == ["0000FF", "00FF00"]
+
+
+def test_channel_display_falls_back_to_omero_when_metadata_missing(tmp_path):
+    # Plate root has NO channels_metadata (all current stores) -> use omero labels.
+    root = tmp_path / "aligned_4.zarr"
+    _write_attrs(root / "zarr.json", {"ome": {"version": "0.5"}})  # sibling, no channels_metadata
+    field_url = root / "A" / "1" / "0"
+    _write_attrs(field_url / "zarr.json", {"ome": {"omero": {"channels": [
+        {"label": "c0", "color": "0000FF"},
+        {"label": "c1", "color": "00FF00"},
+        {"label": "c2", "color": "FF0000"},
+        {"label": "c3", "color": "FF00FF"},
+    ]}}})
+    labels, colors = sv._channel_display(str(root), str(field_url), 4)
+    # yields the omero labels (generic c0..c3 today), not a crash
+    assert labels == ["c0", "c1", "c2", "c3"]
+    assert colors == ["0000FF", "00FF00", "FF0000", "FF00FF"]
+
+
+def test_channel_display_no_metadata_no_omero(tmp_path):
+    # Neither plate channels_metadata nor field omero -> generic c{i}, never raises.
+    root = tmp_path / "aligned_4.zarr"
+    _write_attrs(root / "zarr.json", {})
+    field_url = root / "A" / "1" / "0"
+    _write_attrs(field_url / "zarr.json", {})
+    labels, colors = sv._channel_display(str(root), str(field_url), 3)
+    assert labels == ["c0", "c1", "c2"]
+    assert colors == [None, None, None]
+
+
+def test_channels_metadata_missing_returns_empty(tmp_path):
+    # Missing zarr.json entirely -> [] (tolerant), no raise.
+    assert sv._channels_metadata(str(tmp_path / "nope.zarr")) == []
+
+
+if __name__ == "__main__":
+    import tempfile
+    from pathlib import Path
+
+    test_channel_labels_marker_preference()
+    test_channel_labels_full_label_then_name_fallback()
+    test_channel_labels_empty_and_out_of_range()
+    d = Path(tempfile.mkdtemp())
+    test_channel_display_prefers_plate_metadata(d / "a")
+    test_channel_display_falls_back_to_omero_when_metadata_missing(d / "b")
+    test_channel_display_no_metadata_no_omero(d / "c")
+    test_channels_metadata_missing_returns_empty(d / "d")
+    print("ok")
