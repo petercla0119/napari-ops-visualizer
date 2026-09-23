@@ -183,17 +183,28 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True):
     (~184 MB) up front. Explicit `contrast_limits` keep napari from computing a
     window over the whole array (which would force reading every channel). See
     the load-perf design note in Obsidian for the full justification.
+
+    When the store carries a real pyramid (brieflow #43+), every level is passed
+    as a lazy dask list with `multiscale=True` so napari owns zoom-driven level
+    selection (issue #8). Pre-#43 stores are single-level: the `len > 1` guard
+    falls back to exactly the old single-array behavior (no regression).
     """
     container = well.get_image(field)          # OmeZarrContainer for this field
-    img = container.get_image()                # highest-res level ('0')
-    data = img.get_array(mode="dask")[0, :, 0, :, :]  # (t,c,z,y,x) → (c,y,x) lazy
+    # One lazy (c,y,x) dask array per pyramid level, finest→coarsest.
+    pyramids = [
+        container.get_image(path=p).get_array(mode="dask")[0, :, 0, :, :]
+        for p in container.level_paths
+    ]
+    multiscale = len(pyramids) > 1
     viewer.add_image(
-        data,
+        pyramids if multiscale else pyramids[0],
         name=f"{tag} [{field}]",
         colormap="gray",
         blending="additive",
         visible=visible,
-        contrast_limits=_contrast_limits(data),
+        multiscale=multiscale,
+        # coarsest level = smallest read for the contrast window
+        contrast_limits=_contrast_limits(pyramids[-1]),
     )
     return container
 

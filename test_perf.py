@@ -151,11 +151,16 @@ class _FakeImg:
 
 
 class _FakeContainer:
-    def __init__(self, img):
-        self._img = img
+    def __init__(self, imgs):
+        # imgs: list of _FakeImg, finest→coarsest; level path = str(index).
+        self._imgs = list(imgs) if isinstance(imgs, (list, tuple)) else [imgs]
 
-    def get_image(self):
-        return self._img
+    @property
+    def level_paths(self):
+        return [str(i) for i in range(len(self._imgs))]
+
+    def get_image(self, path=None):
+        return self._imgs[0] if path is None else self._imgs[int(path)]
 
 
 class _FakeWell:
@@ -178,6 +183,12 @@ def _well_from_cyx(cyx):
     """Wrap a (c,y,x) array as the (t,c,z,y,x) an ngio store returns."""
     tczyx = cyx[np.newaxis, :, np.newaxis, :, :]
     return _FakeWell(_FakeContainer(_FakeImg(tczyx)))
+
+
+def _well_from_levels(cyx_levels):
+    """Wrap several (c,y,x) arrays (finest→coarsest) as a multiscale store."""
+    imgs = [_FakeImg(c[np.newaxis, :, np.newaxis, :, :]) for c in cyx_levels]
+    return _FakeWell(_FakeContainer(imgs))
 
 
 # ── unit: _add_store, clear-cut ──────────────────────────────────────────────
@@ -211,6 +222,49 @@ def test_add_store_degenerate_image_passes_none_contrast():
     _, kw = viewer.added[0]
     assert kw["contrast_limits"] is None            # napari auto-scales
     assert kw["name"] == "SBS [3]"
+
+
+# ── unit: _add_store, multiscale (issue #8) ──────────────────────────────────
+def test_add_store_multiscale_builds_level_list():
+    # Two levels: finest 4x4, coarsest 2x2. napari gets the list + multiscale flag
+    # and owns lazy zoom-driven level selection.
+    fine = _cyx([(0, 15), (1000, 2000)])                            # (2,4,4)
+    coarse = np.stack([np.full((2, 2), v, np.uint16) for v in (3, 1500)])  # (2,2,2)
+    well = _well_from_levels([fine, coarse])
+    viewer = _RecViewer()
+    sv._add_store(viewer, well, "0", "PHE")
+
+    data, kw = viewer.added[0]
+    assert kw["multiscale"] is True
+    assert isinstance(data, list) and len(data) == 2               # one per level
+    assert all(isinstance(d, da.Array) for d in data)              # every level lazy
+    assert data[0].shape == (2, 4, 4)                              # finest first
+    assert data[1].shape == (2, 2, 2)                              # coarsest last
+
+
+def test_add_store_multiscale_contrast_from_coarsest_level():
+    # Contrast must come from the COARSEST slice (smallest read), not level 0:
+    # fine ch0 is 0..15 but coarse ch0 is constant 3 → degenerate → None.
+    fine = _cyx([(0, 15), (0, 0)])
+    coarse = np.stack([np.full((2, 2), 3, np.uint16), np.zeros((2, 2), np.uint16)])
+    well = _well_from_levels([fine, coarse])
+    viewer = _RecViewer()
+    sv._add_store(viewer, well, "0", "PHE")
+    _, kw = viewer.added[0]
+    assert kw["contrast_limits"] is None            # coarse ch0 constant, not 0..15
+
+
+def test_add_store_single_level_falls_back_to_scalar():
+    # Pre-#43 single-level store → exactly the old behavior: a scalar dask array
+    # (not a list), multiscale off, contrast from that only level. No regression.
+    well = _well_from_cyx(_cyx([(0, 15), (1000, 2000)]))
+    viewer = _RecViewer()
+    sv._add_store(viewer, well, "0", "PHE")
+    data, kw = viewer.added[0]
+    assert kw["multiscale"] is False
+    assert isinstance(data, da.Array)               # scalar array, not a list
+    assert data.shape == (2, 4, 4)
+    assert kw["contrast_limits"] == [0.0, 15.0]     # level-0 ch0, unchanged
 
 
 # ════════════════════════════════════════════════════════════════════════════
