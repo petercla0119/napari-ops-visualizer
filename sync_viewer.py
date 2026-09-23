@@ -440,7 +440,7 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
         for lbl_name in names:
             try:
                 lbl = _squeeze2d(container.get_label(name=lbl_name).get_array())
-                viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible)
+                viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible, opacity=0.5)
             except Exception as e:
                 print(f"{tag} label '{lbl_name}' load failed for field {field}: {e}")
         return
@@ -450,7 +450,7 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
     for lbl_name in _list_label_dirs(labels_root):
         lbl = _read_label_direct(labels_root, lbl_name)
         if lbl is not None:
-            viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible)
+            viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible, opacity=0.5)
 
 
 def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = True):
