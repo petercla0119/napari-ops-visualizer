@@ -199,12 +199,9 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True):
 
 
 # ── matched-cell overlay ────────────────────────────────────────────────────────
-# Last point size the user picked via the layer-controls slider, so newly-loaded
-# fields inherit it instead of snapping back to the default (issue #14). Updated
-# in place by the current_size sync wired up in _add_points.
-# ponytail: a module global instead of threading a size param through three call
-# layers (_go_load → _load_field → _load_modality → _add_points) — same effect,
-# far smaller diff.
+# Last slider-chosen point size; new fields inherit it — issue #14.
+# ponytail: a module global instead of threading a size param through _go_load →
+# _load_field → _load_modality → _add_points — same effect, far smaller diff.
 _POINT_SIZE = 12
 
 # Suffix convention is verified-inverted: _0 = PHENOTYPE, _1 = SBS.
@@ -469,16 +466,11 @@ def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = Tru
                 size=_POINT_SIZE,
                 visible=visible,
             )
-            # Make the layer-controls "point size" slider resize EVERY point.
-            # The slider only sets current_size, which napari applies to the
-            # selection (empty here) + next-added point, so it looks dead on our
-            # programmatically-added points (issue #14). Mirror current_size onto
-            # size (a scalar broadcasts to all points) and remember it so the
-            # next field loads at the chosen size.
-            def _sync_size(event, ly=layer):
+            # mirror current_size→size so the slider resizes ALL points, not just
+            # the empty selection — issue #14.
+            def _sync_size(_evt, ly=layer):
                 global _POINT_SIZE
-                _POINT_SIZE = ly.current_size
-                ly.size = ly.current_size
+                _POINT_SIZE = ly.size = ly.current_size
             layer.events.current_size.connect(_sync_size)
     except Exception as e:
         print(f"{tag} matches load failed for field {field}: {e}")
