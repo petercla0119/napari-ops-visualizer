@@ -95,6 +95,19 @@ def test_channels_metadata_missing_returns_empty(tmp_path):
     assert sv._channels_metadata(str(tmp_path / "nope.zarr")) == []
 
 
+def test_field_navigator_does_not_use_reserved_labels_attr():
+    # Regression: magicgui Container.__init__ owns `self._labels` (a bool for
+    # label visibility) and clobbers it in super().__init__, so storing channel
+    # labels there made _rebuild_overlay pass labels=True -> 'bool' not
+    # subscriptable. Channel state must live under a non-reserved name.
+    import inspect
+    src = inspect.getsource(sv.FieldNavigator)
+    assert "self._labels =" not in src and "self._colors =" not in src, (
+        "FieldNavigator assigns channel labels/colors to a name magicgui "
+        "Container reserves; use self._ch_labels/self._ch_colors"
+    )
+
+
 if __name__ == "__main__":
     import tempfile
     from pathlib import Path
@@ -107,4 +120,5 @@ if __name__ == "__main__":
     test_channel_display_falls_back_to_omero_when_metadata_missing(d / "b")
     test_channel_display_no_metadata_no_omero(d / "c")
     test_channels_metadata_missing_returns_empty(d / "d")
+    test_field_navigator_does_not_use_reserved_labels_attr()
     print("ok")

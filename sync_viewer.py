@@ -15,6 +15,7 @@ Env overrides (optional):
 
 import contextlib
 import json
+import logging
 import os
 from pathlib import Path
 from time import perf_counter
@@ -158,7 +159,10 @@ def _read_zarr_attrs(url) -> dict:
         with fs.open(path) as f:
             return json.load(f).get("attributes", {}) or {}
     except Exception as e:
-        print(f"zarr.json attrs read failed for {url}: {e}")
+        # A missing/unreadable zarr.json is the NORMAL fallback case (stores that
+        # predate the plate-root channels_metadata), not an error worth a stderr
+        # line every startup — debug so it's there when wanted, quiet otherwise.
+        logging.debug("zarr.json attrs read failed for %s: %s", url, e)
         return {}
 
 
@@ -738,8 +742,11 @@ class FieldNavigator(Container):
         self._containers: dict = {}   # tag -> container for the loaded field
         self._map: dict = {}          # label_id -> SBS identity dict (built on mask show)
         self._phe_counts: dict | None = None  # {tile: n PHE matches}, scanned once, lazily
-        self._labels = labels or []           # marker/omero channel labels
-        self._colors = colors or []           # per-channel hex (no '#') or None
+        # NB: NOT self._labels/_colors — magicgui Container.__init__ owns self._labels
+        # (a bool controlling label visibility) and clobbers it in super().__init__
+        # below, which turned the picker overlay into `labels=True` -> TypeError.
+        self._ch_labels = labels or []        # marker/omero channel labels
+        self._ch_colors = colors or []        # per-channel hex (no '#') or None
         self._overlay_indices: list[int] = [] # picker selection, remembered across fields
         self._overlay_names: list[str] = []   # names of the current overlay layers
 
@@ -761,7 +768,7 @@ class FieldNavigator(Container):
         # channel index) over a custom checkbox grid — labels stay unique-safe.
         self._channels = Select(
             label=f"Channels (≤{CAP})",
-            choices=[(lab, i) for i, lab in enumerate(self._labels)],
+            choices=[(lab, i) for i, lab in enumerate(self._ch_labels)],
         )
         self._show_channels = CheckBox(text="Show channel overlay", value=False)
 
@@ -870,7 +877,7 @@ class FieldNavigator(Container):
         with _quiet_selection(self._viewer):
             self._overlay_names = _add_channel_overlay(
                 self._viewer, self._phe, self._fields[self._idx],
-                self._overlay_indices, self._labels, self._colors)
+                self._overlay_indices, self._ch_labels, self._ch_colors)
 
     def _attach_cell_identity(self):
         """Attach a hover callback to the PHE cells labels layer that shows SBS identity.
