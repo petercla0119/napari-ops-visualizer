@@ -14,6 +14,8 @@ Env overrides (optional):
 """
 
 import contextlib
+import json
+import logging
 import os
 from pathlib import Path
 from time import perf_counter
@@ -23,7 +25,7 @@ import ngio
 import numpy as np
 import pyarrow.dataset as ds
 from ngio.utils import NgioFileNotFoundError
-from magicgui.widgets import CheckBox, Container, Label, LineEdit, PushButton
+from magicgui.widgets import CheckBox, Container, Label, LineEdit, PushButton, Select
 
 # ── paths ──────────────────────────────────────────────────────────────────────
 # ponytail: env-overridable default instead of a config framework — YAGNI until a
@@ -141,8 +143,80 @@ def _field_paths(well) -> list[str]:
     return sorted(well.paths(), key=lambda p: int(p))
 
 
+# ── channel metadata (issue #7) ─────────────────────────────────────────────────
+def _read_zarr_attrs(url) -> dict:
+    """Raw ``<url>/zarr.json`` ``attributes`` dict via the same fsspec pattern as
+    `_list_label_dirs` (url_to_fs, token="cloud" for gs://). Tolerant: any failure
+    -> {}.
+    # ponytail: raw zarr.json read, no ngio — channels_metadata is a custom
+    # non-OME attr and the per-field omero block is read the same cheap way.
+    """
+    try:
+        import fsspec
+        u = f"{str(url).rstrip('/')}/zarr.json"
+        so = {"token": "cloud"} if u.startswith("gs://") else {}
+        fs, path = fsspec.core.url_to_fs(u, **so)
+        with fs.open(path) as f:
+            return json.load(f).get("attributes", {}) or {}
+    except Exception as e:
+        # A missing/unreadable zarr.json is the NORMAL fallback case (stores that
+        # predate the plate-root channels_metadata), not an error worth a stderr
+        # line every startup — debug so it's there when wanted, quiet otherwise.
+        logging.debug("zarr.json attrs read failed for %s: %s", url, e)
+        return {}
+
+
+def _channels_metadata(zarr_root) -> list:
+    """Plate-root ``channels_metadata`` (brieflow #10/#42) or [] when absent — all
+    current stores predate it, so [] is the normal case, not an error."""
+    cm = _read_zarr_attrs(zarr_root).get("channels_metadata", [])
+    return cm if isinstance(cm, list) else []
+
+
+def _channel_labels(channels_metadata, n) -> list[str]:
+    """index -> marker/full_label/name, gaps filled ``c{i}``, length ``n``. PURE.
+    Mirrors brieflow's `_marker_labels_by_index` preference order exactly so the
+    writer and this viewer agree."""
+    labels = [f"c{i}" for i in range(n)]
+    for ch in channels_metadata:
+        i = ch.get("index")
+        if not isinstance(i, int) or not (0 <= i < n):
+            continue
+        ann = ch.get("biological_annotation") or {}
+        labels[i] = (ann.get("marker") or ann.get("full_label")
+                     or ch.get("name") or f"c{i}")
+    return labels
+
+
+def _channel_display(zarr_root, field_url, n):
+    """(labels, colors) for ``n`` channels. Prefer plate-root ``channels_metadata``
+    markers; fall back to the field's ``ome.omero.channels`` labels+colors (generic
+    ``c0..cN`` on today's stores); else generic ``c{i}``. colors are hex (no '#')
+    or None per channel. Never raises."""
+    cm = _channels_metadata(zarr_root)
+    if cm:
+        labels = _channel_labels(cm, n)
+        colors = [None] * n
+        for ch in cm:
+            i = ch.get("index")
+            if isinstance(i, int) and 0 <= i < n:
+                colors[i] = ch.get("color")
+        return labels, colors
+    # Fallback: per-field omero channels (labels are generic c0..cN on current data).
+    labels = [f"c{i}" for i in range(n)]
+    colors = [None] * n
+    ome = _read_zarr_attrs(field_url).get("ome", {}) or {}
+    chans = (ome.get("omero", {}) or {}).get("channels", []) or []
+    for i, ch in enumerate(chans[:n]):
+        if ch.get("label"):
+            labels[i] = ch["label"]
+        colors[i] = ch.get("color")
+    return labels, colors
+
+
 # ── layer loading ─────────────────────────────────────────────────────────────
 _PALETTE = ["blue", "green", "red", "magenta", "yellow", "cyan", "orange", "purple"]
+CAP = 4  # max channels in the opt-in overlay (issue #7 suggested 2–4); tune here.
 
 
 def _contrast_limits(data):
@@ -207,6 +281,42 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True):
         contrast_limits=_contrast_limits(pyramids[-1]),
     )
     return container
+
+
+def _hex_to_colormap(hexstr, name):
+    """napari black->#hex Colormap, or None if the hex is unparseable (falls back
+    to the palette). # ponytail: single-color ramp so an additive channel renders
+    in its metadata/omero color instead of a generic palette entry."""
+    try:
+        h = str(hexstr).lstrip("#")
+        rgb = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        from napari.utils.colormaps import Colormap
+        return Colormap([[0, 0, 0], rgb], name=name)
+    except Exception:
+        return None
+
+
+def _add_channel_overlay(viewer, well, field, indices, labels, colors) -> list[str]:
+    """Additive per-channel overlay for the picker-selected `indices` (capped at
+    CAP). Mirrors `_add_store`'s lazy dask slice + `_contrast_limits`: each channel
+    is its own single-channel layer named by marker/label and colored by its
+    metadata/omero hex when present, else the palette. Returns the layer names
+    added so the caller can remove them on rebuild (no leak)."""
+    container = well.get_image(field)
+    data = container.get_image().get_array(mode="dask")[0, :, 0, :, :]  # (c,y,x) lazy
+    names = []
+    for k, i in enumerate(indices[:CAP]):
+        cmap = _hex_to_colormap(colors[i], labels[i]) if colors[i] else None
+        name = f"{labels[i]} [{field}]"
+        viewer.add_image(
+            data[i],
+            name=name,
+            colormap=cmap or _PALETTE[k % len(_PALETTE)],
+            blending="additive",
+            contrast_limits=_contrast_limits(data[i:i + 1]),
+        )
+        names.append(name)
+    return names
 
 
 # ── matched-cell overlay ────────────────────────────────────────────────────────
@@ -625,7 +735,8 @@ def _warm_qt(app=None) -> bool:
 
 # ── widget ────────────────────────────────────────────────────────────────────
 class FieldNavigator(Container):
-    def __init__(self, viewer: napari.Viewer, sbs_well, phe_well, fields: list[str]):
+    def __init__(self, viewer: napari.Viewer, sbs_well, phe_well, fields: list[str],
+                 labels: list[str] | None = None, colors: list | None = None):
         self._viewer = viewer
         self._sbs = sbs_well
         self._phe = phe_well
@@ -634,6 +745,13 @@ class FieldNavigator(Container):
         self._containers: dict = {}   # tag -> container for the loaded field
         self._map: dict = {}          # label_id -> SBS identity dict (built on mask show)
         self._phe_counts: dict | None = None  # {tile: n PHE matches}, scanned once, lazily
+        # NB: NOT self._labels/_colors — magicgui Container.__init__ owns self._labels
+        # (a bool controlling label visibility) and clobbers it in super().__init__
+        # below, which turned the picker overlay into `labels=True` -> TypeError.
+        self._ch_labels = labels or []        # marker/omero channel labels
+        self._ch_colors = colors or []        # per-channel hex (no '#') or None
+        self._overlay_indices: list[int] = [] # picker selection, remembered across fields
+        self._overlay_names: list[str] = []   # names of the current overlay layers
 
         self._status = Label(value=f"Field: {fields[0]}  (1/{len(fields)})")
         # ponytail: a LineEdit "go to field" instead of a ComboBox listing all
@@ -648,16 +766,27 @@ class FieldNavigator(Container):
         # built lazily on first toggle.
         self._show_sbs = CheckBox(text="Show SBS cycles", value=False)
         self._show_masks = CheckBox(text="Show masks", value=False)
+        # Channel picker (issue #7): opt-in, off by default, additive overlay of up
+        # to CAP channels labelled by marker (or c{i}). ponytail: a Select (value =
+        # channel index) over a custom checkbox grid — labels stay unique-safe.
+        self._channels = Select(
+            label=f"Channels (≤{CAP})",
+            choices=[(lab, i) for i, lab in enumerate(self._ch_labels)],
+        )
+        self._show_channels = CheckBox(text="Show channel overlay", value=False)
 
         self._prev.clicked.connect(self._go_prev)
         self._next.clicked.connect(self._go_next)
         self._load.clicked.connect(self._go_load)
         self._show_sbs.changed.connect(self._toggle_sbs)
         self._show_masks.changed.connect(self._toggle_masks)
+        self._channels.changed.connect(self._on_channel_select)
+        self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
 
         super().__init__(
             widgets=[self._status, self._jump, self._prev, self._next,
-                     self._load, self._show_sbs, self._show_masks],
+                     self._load, self._show_sbs, self._show_masks,
+                     self._channels, self._show_channels],
             label="Field Navigator",
         )
         # NB: the first field is loaded AFTER the event loop starts (see
@@ -728,6 +857,31 @@ class FieldNavigator(Container):
             for ly in label_layers:
                 ly.visible = value
 
+    def _on_channel_select(self, value):
+        """Picker selection changed: cap to CAP (with a visible warning) and rebuild."""
+        idx = list(value or [])
+        if len(idx) > CAP:
+            idx = idx[:CAP]
+            self._status.value = f"Channel overlay capped at {CAP}"
+            print(f"channel overlay capped at {CAP}; extra selections ignored")
+        self._overlay_indices = idx
+        self._rebuild_overlay()
+
+    def _rebuild_overlay(self):
+        """Remove any prior overlay layers, then (re)build for the current field
+        when the toggle is on and channels are selected. Name-matched removal keeps
+        the default single-slider view leak-free when toggled off."""
+        for ly in list(self._viewer.layers):
+            if getattr(ly, "name", "") in self._overlay_names:
+                self._viewer.layers.remove(ly)
+        self._overlay_names = []
+        if not self._show_channels.value or not self._overlay_indices:
+            return
+        with _quiet_selection(self._viewer):
+            self._overlay_names = _add_channel_overlay(
+                self._viewer, self._phe, self._fields[self._idx],
+                self._overlay_indices, self._ch_labels, self._ch_colors)
+
     def _attach_cell_identity(self):
         """Attach a hover callback to the PHE cells labels layer that shows SBS identity.
 
@@ -774,6 +928,9 @@ class FieldNavigator(Container):
         # _load_field cleared+rebuilt layers, dropping the old hover callback; re-wire it.
         if self._show_masks.value:
             self._attach_cell_identity()
+        # Layers were cleared too, so re-apply the remembered channel overlay.
+        self._overlay_names = []
+        self._rebuild_overlay()
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
@@ -792,11 +949,24 @@ if __name__ == "__main__":
     fields = _field_paths(phe_well)
     print(f"Found {len(fields)} phenotype fields (showing first): {fields[:5]}")
 
+    # Channel labels once at startup (plate-level metadata is field-invariant): the
+    # channel count comes from the first field's c-dim; labels prefer plate-root
+    # channels_metadata markers, else the field's omero labels, else c{i}.
+    field0_url = f"{str(PHE_ZARR).rstrip('/')}/{_MW_ROW}/{_MW_COL}/{fields[0]}"
+    try:
+        n_channels = phe_well.get_image(fields[0]).get_image().get_array(mode="dask").shape[1]
+    except Exception as e:
+        print(f"channel count probe failed ({e}); using channels_metadata length")
+        n_channels = len(_channels_metadata(PHE_ZARR))
+    ch_labels, ch_colors = _channel_display(PHE_ZARR, field0_url, n_channels)
+    print(f"Channels: {ch_labels}")
+
     viewer = napari.Viewer(title="brieflow sync viewer")
     # Warm the fontconfig cache now (QApplication exists) so the deferred first
     # layer's superqt slider controls build hits a warm font path, not a cold scan.
     _warm_qt()
-    nav = FieldNavigator(viewer, sbs_well, phe_well, fields)
+    nav = FieldNavigator(viewer, sbs_well, phe_well, fields,
+                         labels=ch_labels, colors=ch_colors)
     viewer.window.add_dock_widget(nav, area="right", name="Field Navigator")
 
     # Load the first field once the event loop is running so the (empty) window
