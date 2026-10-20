@@ -13,6 +13,9 @@ Env overrides (optional):
     WELL_IMAGE_ZARR   positions-rendered well mosaic (default merge/images/<plate>/<row>/<col>/phenotype_well.zarr)
     PLACEMENT_PARQUET positions placement for the well (default merge/parquets/<plate>/<row>/<col>/positions_placement.parquet)
     WELL_POINTS_MAX   max matched cells drawn in Whole-well mode (default 50000)
+    PHE_CHANNEL_LABELS comma list of phenotype channel names (marker names from the
+                      brieflow config's preprocess.phenotype_channels_metadata); wins
+                      over store metadata, which predates brieflow #42 on current data
     WELL              well id as "row/col" (default "A/1")
 """
 
@@ -106,6 +109,20 @@ _WELL_IMG_DEFAULT, _PLACEMENT_DEFAULT = _well_paths(BASE, _PLATE, _MW_ROW, _MW_C
 WELL_IMAGE_ZARR = os.environ.get("WELL_IMAGE_ZARR", _WELL_IMG_DEFAULT)
 PLACEMENT_PARQUET = os.environ.get("PLACEMENT_PARQUET", _PLACEMENT_DEFAULT)
 WELL_POINTS_MAX = int(os.environ.get("WELL_POINTS_MAX", "50000"))
+
+
+def _parse_channel_labels(value) -> list[str]:
+    """Comma-separated channel names from the environment; blanks dropped."""
+    if not value:
+        return []
+    return [v.strip() for v in str(value).split(",") if v.strip()]
+
+
+# Phenotype channel names for the picker. The stores on hand predate brieflow #42
+# (no plate-root channels_metadata, omero labels are c0..c7), so the launcher
+# passes the marker list from the brieflow config; markers are identical across
+# plates of this screen.
+PHE_CHANNEL_LABELS = _parse_channel_labels(os.environ.get("PHE_CHANNEL_LABELS"))
 
 
 # ── open plates ───────────────────────────────────────────────────────────────
@@ -217,6 +234,10 @@ def _channel_display(zarr_root, field_url, n):
     markers; fall back to the field's ``ome.omero.channels`` labels+colors (generic
     ``c0..cN`` on today's stores); else generic ``c{i}``. colors are hex (no '#')
     or None per channel. Never raises."""
+    if PHE_CHANNEL_LABELS:
+        labels = [PHE_CHANNEL_LABELS[i] if i < len(PHE_CHANNEL_LABELS) else f"c{i}"
+                  for i in range(n)]
+        return labels, [None] * n
     cm = _channels_metadata(zarr_root)
     if cm:
         labels = _channel_labels(cm, n)

@@ -122,3 +122,29 @@ if __name__ == "__main__":
     test_channels_metadata_missing_returns_empty(d / "d")
     test_field_navigator_does_not_use_reserved_labels_attr()
     print("ok")
+
+
+# ── env override: marker names from the brieflow config ────────────────────────
+def test_env_channel_labels_win_over_store_metadata(tmp_path, monkeypatch):
+    """PHE_CHANNEL_LABELS (comma list, from preprocess.phenotype_channels_metadata in
+    the brieflow config) beats plate-root channels_metadata and omero labels. Our
+    current stores predate brieflow #42 and only carry c0..c7."""
+    monkeypatch.setattr(sv, "PHE_CHANNEL_LABELS", ["MAP2", "STMN2_CE", "STMN2_FL", "TDP43", "DAPI", "TOMM20", "FUS", "DAPI_round2"])
+    labels, colors = sv._channel_display(tmp_path / "none.zarr", tmp_path / "none" / "0", 8)
+    assert labels == ["MAP2", "STMN2_CE", "STMN2_FL", "TDP43", "DAPI", "TOMM20", "FUS", "DAPI_round2"]
+    assert len(colors) == 8
+
+
+def test_env_channel_labels_pad_and_truncate_to_channel_count(monkeypatch, tmp_path):
+    monkeypatch.setattr(sv, "PHE_CHANNEL_LABELS", ["A", "B"])
+    labels, _ = sv._channel_display(tmp_path / "none.zarr", tmp_path / "none" / "0", 4)
+    assert labels == ["A", "B", "c2", "c3"]
+    monkeypatch.setattr(sv, "PHE_CHANNEL_LABELS", ["A", "B", "C", "D", "E"])
+    labels, _ = sv._channel_display(tmp_path / "none.zarr", tmp_path / "none" / "0", 3)
+    assert labels == ["A", "B", "C"]
+
+
+def test_parse_channel_labels_env():
+    assert sv._parse_channel_labels("MAP2, STMN2_CE,,DAPI ") == ["MAP2", "STMN2_CE", "DAPI"]
+    assert sv._parse_channel_labels("") == []
+    assert sv._parse_channel_labels(None) == []
