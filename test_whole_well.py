@@ -213,3 +213,13 @@ def test_field_navigator_has_whole_well_toggle_and_avoids_reserved_names():
     # assignments only -- the class body legitimately *mentions* the reserved name in a comment
     assert re.search(r"self\._labels\s*=", src) is None
     assert re.search(r"self\._colors\s*=", src) is None
+
+
+# ── 7. the image must ship the vendored reader ─────────────────────────────────
+def test_dockerfile_ships_placement_module():
+    """Dockerfile.gcp copies explicit files; the Whole-well toggle imports
+    placement.py at runtime. Caught on the VM 2026-10-20: ModuleNotFoundError in
+    the toggle callback because only sync_viewer.py was copied."""
+    dockerfile = (Path(__file__).parent / "Dockerfile.gcp").read_text()
+    copies = [ln for ln in dockerfile.splitlines() if ln.strip().startswith("COPY")]
+    assert any("placement.py" in ln for ln in copies), copies

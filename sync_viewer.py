@@ -700,13 +700,13 @@ def load_well_points(parquet_path, placement_path, canvas, limit=None, seed=0):
     (~600k cells) as napari Points stalls the xpra box. Tolerant like
     load_field_matches: unreadable inputs → empty result + print.
     """
-    import placement as _placement
-
     limit = WELL_POINTS_MAX if limit is None else int(limit)
     empty = (np.empty((0, 2), dtype=float),
              {"cell_barcode_0": [], "gene": [], "distance": []}, 0)
     cols = ["tile", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"]
     try:
+        import placement as _placement  # vendored reader; shipped by Dockerfile.gcp
+
         df = ds.dataset(str(parquet_path)).to_table(columns=cols).to_pandas()
         placement = _placement.load_placement(str(placement_path))["phenotype"]
     except Exception as e:
