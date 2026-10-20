@@ -10,6 +10,9 @@ Usage:
     python sync_viewer.py
 Env overrides (optional):
     BRIEFLOW_OUTPUT   path to the brieflow_output dir
+    WELL_IMAGE_ZARR   positions-rendered well mosaic (default merge/images/<plate>/<row>/<col>/phenotype_well.zarr)
+    PLACEMENT_PARQUET positions placement for the well (default merge/parquets/<plate>/<row>/<col>/positions_placement.parquet)
+    WELL_POINTS_MAX   max matched cells drawn in Whole-well mode (default 50000)
     WELL              well id as "row/col" (default "A/1")
 """
 
@@ -50,6 +53,19 @@ def _plate_from_zarr(zarr_name) -> str:
     base = str(zarr_name).rstrip("/").split("/")[-1]  # e.g. aligned_4.zarr
     return "".join(c for c in base if c.isdigit()) or "1"
 
+
+def _well_paths(base, plate, row, col, is_gcs):
+    """(well image zarr, positions placement parquet) for one well — the two files
+    brieflow's positions chain writes next to the merge outputs (brieflow #84/#89).
+    Same string-join vs Path split as the merge parquet below."""
+    if is_gcs:
+        b = str(base).rstrip("/")
+        return (f"{b}/merge/images/{plate}/{row}/{col}/phenotype_well.zarr",
+                f"{b}/merge/parquets/{plate}/{row}/{col}/positions_placement.parquet")
+    b = Path(base)
+    return (str(b / "merge" / "images" / plate / row / col / "phenotype_well.zarr"),
+            str(b / "merge" / "parquets" / plate / row / col / "positions_placement.parquet"))
+
 # Merge table with cross-modality matched cells. Path pattern:
 #   BASE/merge/parquets/{plate}/{row}/{col}/merge_final.parquet
 # Plate index is derived from the aligned-zarr name in both branches and is
@@ -82,6 +98,14 @@ else:
         "MERGE_PARQUET",
         str(BASE / "merge" / "parquets" / _PLATE / _MW_ROW / _MW_COL / "merge_final.parquet"),
     ))
+
+
+# Whole-well mode inputs (issue #3/#8): the positions-rendered well mosaic and the
+# placement that maps merge-table cells onto it. Env wins, like everything above.
+_WELL_IMG_DEFAULT, _PLACEMENT_DEFAULT = _well_paths(BASE, _PLATE, _MW_ROW, _MW_COL, IS_GCS)
+WELL_IMAGE_ZARR = os.environ.get("WELL_IMAGE_ZARR", _WELL_IMG_DEFAULT)
+PLACEMENT_PARQUET = os.environ.get("PLACEMENT_PARQUET", _PLACEMENT_DEFAULT)
+WELL_POINTS_MAX = int(os.environ.get("WELL_POINTS_MAX", "50000"))
 
 
 # ── open plates ───────────────────────────────────────────────────────────────
@@ -243,6 +267,42 @@ def _contrast_limits(data):
     return [lo, hi]
 
 
+def _pyramid_arrays(container) -> list:
+    """One lazy (c, y, x) dask array per pyramid level, finest first.
+
+    Fields are stored (t, c, z, y, x); the positions-rendered well mosaic is
+    (c, y, x). Squeeze both to (c, y, x) so one multiscale `add_image` path
+    serves per-field and whole-well views alike.
+    """
+    out = []
+    for path in container.level_paths:
+        arr = container.get_image(path=path).get_array(mode="dask")
+        if arr.ndim == 5:
+            arr = arr[0, :, 0, :, :]
+        elif arr.ndim == 4:
+            arr = arr[:, 0, :, :]
+        elif arr.ndim == 2:
+            arr = arr[None, :, :]
+        out.append(arr)
+    return out
+
+
+def _open_well_image(url):
+    """(container, positions_canvas attrs) for the well mosaic, or None when the
+    store is absent/unreadable or lacks the canvas frame. Tolerant: a well without
+    a rendered image just has no Whole-well mode."""
+    try:
+        container = ngio.open_ome_zarr_container(str(url), mode="r")
+    except Exception as e:
+        print(f"whole well: no well image at {url} ({e})")
+        return None
+    canvas = _read_zarr_attrs(str(url)).get("positions_canvas")
+    if not canvas:
+        print(f"whole well: {url} has no positions_canvas attribute")
+        return None
+    return container, canvas
+
+
 def _add_store(viewer, well, field: str, tag: str, visible: bool = True):
     """Add one store's stack for `field` as a SINGLE image layer with a channel slider.
 
@@ -265,10 +325,7 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True):
     """
     container = well.get_image(field)          # OmeZarrContainer for this field
     # One lazy (c,y,x) dask array per pyramid level, finest→coarsest.
-    pyramids = [
-        container.get_image(path=p).get_array(mode="dask")[0, :, 0, :, :]
-        for p in container.level_paths
-    ]
+    pyramids = _pyramid_arrays(container)
     multiscale = len(pyramids) > 1
     viewer.add_image(
         pyramids if multiscale else pyramids[0],
@@ -597,6 +654,141 @@ def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = Tru
         print(f"{tag} matches load failed for field {field}: {e}")
 
 
+def canvas_points(df, placement, canvas):
+    """Map PHE matched cells (tile, i_0, j_0) onto the well canvas.
+
+    Uses the vendored brieflow placement (placement.py) and the store's
+    ``positions_canvas`` frame: canvas (row, col) = ((x, y) − origin) / um_per_px − 0.5.
+    Returns (coords (N,2) row/col, features, n_dropped) — rows whose tile is not in
+    the placement are dropped (counted), never raise.
+    """
+    import placement as _placement
+
+    empty = (np.empty((0, 2), dtype=float),
+             {"cell_barcode_0": [], "gene": [], "distance": []})
+    if df is None or len(df) == 0:
+        return (*empty, 0)
+    origin = np.asarray(canvas["origin_um"], dtype=float)
+    upp = float(canvas["um_per_px"])
+    known = set(int(t) for t in placement["tiles"].index)
+    parts, kept = [], []
+    for tile, grp in df.groupby("tile"):
+        if int(tile) not in known:
+            continue
+        xy = _placement.tile_pixel_to_um(
+            placement, int(tile), grp[["i_0", "j_0"]].to_numpy(dtype=float))
+        parts.append(((xy - origin) / upp - 0.5)[:, ::-1])
+        kept.append(grp.index.to_numpy())
+    if not parts:
+        return (*empty, len(df))
+    coords = np.concatenate(parts)
+    sub = df.loc[np.concatenate(kept)]
+    gene = sub["gene_symbol_0"].fillna("").astype(str).replace("", "unmapped")
+    features = {
+        "cell_barcode_0": sub["cell_barcode_0"].astype(str).tolist(),
+        "gene": gene.tolist(),
+        "distance": sub["distance"].tolist(),
+    }
+    return coords, features, len(df) - len(sub)
+
+
+def load_well_points(parquet_path, placement_path, canvas, limit=None, seed=0):
+    """All PHE matched cells of the well on the well canvas, sampled to `limit`.
+
+    Returns (coords, features, total_in_table). Column-projected pyarrow read of
+    the whole merge table (6 columns), then a random sample: the full table
+    (~600k cells) as napari Points stalls the xpra box. Tolerant like
+    load_field_matches: unreadable inputs → empty result + print.
+    """
+    import placement as _placement
+
+    limit = WELL_POINTS_MAX if limit is None else int(limit)
+    empty = (np.empty((0, 2), dtype=float),
+             {"cell_barcode_0": [], "gene": [], "distance": []}, 0)
+    cols = ["tile", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"]
+    try:
+        df = ds.dataset(str(parquet_path)).to_table(columns=cols).to_pandas()
+        placement = _placement.load_placement(str(placement_path))["phenotype"]
+    except Exception as e:
+        print(f"whole well: cannot load points ({e})")
+        return empty
+    total = len(df)
+    if total > limit:
+        df = df.sample(limit, random_state=seed)
+    coords, features, dropped = canvas_points(df, placement, canvas)
+    if dropped:
+        print(f"whole well: {dropped} cells on tiles missing from the placement were skipped")
+    return coords, features, total
+
+
+def _well_hover_status(features, index) -> str:
+    """Status-bar text for the matched cell under the cursor in Whole-well mode."""
+    try:
+        i = int(index)
+    except (TypeError, ValueError):
+        return ""
+    genes = features.get("gene", [])
+    if i < 0 or i >= len(genes):
+        return ""
+    return (f"gene={genes[i]}  barcode={features['cell_barcode_0'][i]}"
+            f"  d={float(features['distance'][i]):.2f}px")
+
+
+def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet):
+    """Replace the current layers with the whole-well view: ONE multiscale image
+    layer of the positions-rendered mosaic plus ONE points layer of (sampled)
+    matched cells with gene colouring and a hover status. Returns
+    (layer names, status text). If there is no well image, changes nothing."""
+    opened = _open_well_image(well_image_url)
+    if opened is None:
+        return [], "Whole well: no well image for this well"
+    container, canvas = opened
+    pyramids = _pyramid_arrays(container)
+    viewer.layers.clear()
+    names = []
+    with _quiet_selection(viewer):
+        viewer.add_image(
+            pyramids if len(pyramids) > 1 else pyramids[0],
+            name="PHE well",
+            colormap="gray",
+            blending="additive",
+            multiscale=len(pyramids) > 1,
+            contrast_limits=_contrast_limits(pyramids[-1]),
+        )
+        names.append("PHE well")
+        coords, feats, total = load_well_points(merge_parquet, placement_parquet, canvas)
+        if len(coords):
+            layer = viewer.add_points(
+                coords,
+                name="PHE well matches",
+                features=feats,
+                face_color="gene",
+                face_color_cycle=_PALETTE,
+                size=_POINT_SIZE * 3,   # ~one cell at 0.325 µm/px; slider adjusts
+                visible=True,
+            )
+            names.append("PHE well matches")
+
+            def _sync_size(_evt, ly=layer):
+                ly.size = ly.current_size
+            layer.events.current_size.connect(_sync_size)
+
+            def _hover(ly, event):
+                try:
+                    value = ly.get_value(event.position, view_direction=event.view_direction,
+                                         dims_displayed=event.dims_displayed, world=True)
+                    viewer.status = _well_hover_status(feats, value)
+                except Exception:
+                    pass
+            layer.mouse_move_callbacks.append(_hover)
+    viewer.reset_view()
+    shape = tuple(int(v) for v in pyramids[0].shape[-2:])
+    status = (f"Whole well: {len(pyramids)} levels {shape}, "
+              f"{len(coords):,} of {total:,} matched cells shown")
+    print(status)
+    return names, status
+
+
 def _load_modality(viewer: napari.Viewer, well, field: str, tag: str,
                    visible: bool = True, with_labels: bool = False):
     """Add one modality's image (+ optionally labels) + matched-cell points.
@@ -774,6 +966,11 @@ class FieldNavigator(Container):
             choices=[(lab, i) for i, lab in enumerate(self._ch_labels)],
         )
         self._show_channels = CheckBox(text="Show channel overlay", value=False)
+        # Whole-well mode (issues #3/#8): swap the per-field view for the
+        # positions-rendered well mosaic + sampled matched cells. One canvas, one
+        # mode — per-field widgets are disabled while it is on.
+        self._show_well = CheckBox(text="Whole well", value=False)
+        self._well_names: list[str] = []
 
         self._prev.clicked.connect(self._go_prev)
         self._next.clicked.connect(self._go_next)
@@ -782,11 +979,12 @@ class FieldNavigator(Container):
         self._show_masks.changed.connect(self._toggle_masks)
         self._channels.changed.connect(self._on_channel_select)
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
+        self._show_well.changed.connect(self._toggle_well)
 
         super().__init__(
             widgets=[self._status, self._jump, self._prev, self._next,
                      self._load, self._show_sbs, self._show_masks,
-                     self._channels, self._show_channels],
+                     self._channels, self._show_channels, self._show_well],
             label="Field Navigator",
         )
         # NB: the first field is loaded AFTER the event loop starts (see
@@ -856,6 +1054,32 @@ class FieldNavigator(Container):
         else:
             for ly in label_layers:
                 ly.visible = value
+
+    def _toggle_well(self, value):
+        """Whole-well view on/off. On: one multiscale mosaic layer + sampled matched
+        cells, per-field widgets disabled. Off: widgets back, current field reloaded."""
+        per_field = (self._jump, self._prev, self._next, self._load, self._show_sbs,
+                     self._show_masks, self._channels, self._show_channels)
+        if value:
+            names, status = _show_whole_well(self._viewer, WELL_IMAGE_ZARR,
+                                             MERGE_PARQUET, PLACEMENT_PARQUET)
+            self._status.value = status
+            if not names:
+                # no store for this well: stay in field mode, untick quietly
+                with contextlib.suppress(Exception):
+                    self._show_well.changed.disconnect(self._toggle_well)
+                self._show_well.value = False
+                with contextlib.suppress(Exception):
+                    self._show_well.changed.connect(self._toggle_well)
+                return
+            self._well_names = names
+            for w in per_field:
+                w.enabled = False
+        else:
+            for w in per_field:
+                w.enabled = True
+            self._well_names = []
+            self._go_load()
 
     def _on_channel_select(self, value):
         """Picker selection changed: cap to CAP (with a visible warning) and rebuild."""
