@@ -419,3 +419,15 @@ def test_camera_moves_are_debounced_through_the_timer():
     viewer, layer, live, vp, status = _vp()
     vp._schedule(); vp._schedule()
     assert vp._timer.started == 2 and status == []   # nothing applied until the timer fires
+
+
+def test_dock_is_compacted_and_capped(monkeypatch):
+    # #45: rows for the buttons, short labels, a width cap applied to both the
+    # container and the dock, status wraps, channel list scrolls. Source + a
+    # tolerant _compact that swallows a missing native widget.
+    src = inspect.getsource(sv.FieldNavigator.__init__)
+    assert 'layout="horizontal"' in src and src.count("Container(widgets=[") == 2
+    assert 'LineEdit(label="Field"' in src and 'label="Channels"' in src
+    main = Path(sv.__file__).read_text()
+    assert "dock.setMaximumWidth(_DOCK_WIDTH)" in main and sv._DOCK_WIDTH <= 300
+    sv._compact(object())   # no .native → prints 'compact dock skipped', no raise

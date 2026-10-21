@@ -1440,6 +1440,30 @@ def _warm_qt(app=None) -> bool:
 
 
 # ── widget ────────────────────────────────────────────────────────────────────
+# Field Navigator dock width in px (#45). ~260 fits the longest control row at
+# the default font; the status label wraps. Tune here.
+_DOCK_WIDTH = 260
+_CHANNEL_LIST_ROWS = 4   # visible rows of the channel picker before it scrolls
+
+
+def _compact(nav, *rows):
+    """Tighten the dock: small margins/spacing, wrapping status, a short channel
+    list, a capped width. Qt-level tweaks only; any failure leaves the default
+    magicgui layout (enhancement, never a startup blocker)."""
+    try:
+        for c in (nav, *rows):
+            lay = c.native.layout()
+            lay.setContentsMargins(4, 2, 4, 2)
+            lay.setSpacing(2)
+        nav._status.native.setWordWrap(True)
+        lst = nav._channels.native
+        row_h = lst.sizeHintForRow(0) if lst.count() else 18
+        lst.setMaximumHeight(max(row_h, 18) * _CHANNEL_LIST_ROWS + 6)
+        nav.native.setMaximumWidth(_DOCK_WIDTH)
+    except Exception as e:
+        print(f"compact dock skipped: {e}")
+
+
 class FieldNavigator(Container):
     def __init__(self, viewer: napari.Viewer, sbs_well, phe_well, fields: list[str],
                  labels: list[str] | None = None, colors: list | None = None):
@@ -1463,7 +1487,7 @@ class FieldNavigator(Container):
         # ponytail: a LineEdit "go to field" instead of a ComboBox listing all
         # ~2520 fields — populating that many Qt items stalled startup for tens
         # of seconds. prev/next + type-a-field covers the same navigation.
-        self._jump = LineEdit(label="Go to field", value=fields[0])
+        self._jump = LineEdit(label="Field", value=fields[0])
         self._prev = PushButton(text="◀ Prev")
         self._next = PushButton(text="Next ▶")
         self._load = PushButton(text="Load")
@@ -1476,7 +1500,7 @@ class FieldNavigator(Container):
         # to CAP channels labelled by marker (or c{i}). ponytail: a Select (value =
         # channel index) over a custom checkbox grid — labels stay unique-safe.
         self._channels = Select(
-            label=f"Channels (≤{CAP})",
+            label="Channels",
             choices=[(lab, i) for i, lab in enumerate(self._ch_labels)],
             tooltip="Pick markers to overlay (ctrl/cmd-click for several); turns the overlay on",
         )
@@ -1510,13 +1534,20 @@ class FieldNavigator(Container):
         self._find.clicked.connect(self._find_gene)
         self._next_hit.clicked.connect(self._go_next_hit)
 
+        # #45: a narrow dock. Buttons share rows, labels are short, the channel
+        # list scrolls after a few rows, the status wraps, and the dock has a
+        # maximum width (set in __main__) so the canvas keeps the rest.
+        nav_row = Container(widgets=[self._prev, self._next, self._load],
+                            layout="horizontal", labels=False)
+        gene_row = Container(widgets=[self._find, self._next_hit],
+                             layout="horizontal", labels=False)
         super().__init__(
-            widgets=[self._status, self._jump, self._prev, self._next,
-                     self._load, self._show_sbs, self._show_masks,
+            widgets=[self._status, self._jump, nav_row, self._show_sbs, self._show_masks,
                      self._channels, self._show_channels, self._show_well,
-                     self._gene, self._find, self._next_hit],
+                     self._gene, gene_row],   # self._gene, self._find, self._next_hit in the dock
             label="Field Navigator",
         )
+        _compact(self, nav_row, gene_row)
         # NB: the first field is loaded AFTER the event loop starts (see
         # __main__), not here — loading before napari.run() blocks the window
         # from ever painting.
@@ -1900,7 +1931,9 @@ if __name__ == "__main__":
     _warm_qt()
     nav = FieldNavigator(viewer, sbs_well, phe_well, fields,
                          labels=ch_labels, colors=ch_colors)
-    viewer.window.add_dock_widget(nav, area="right", name="Field Navigator")
+    dock = viewer.window.add_dock_widget(nav, area="right", name="Field Navigator")
+    with contextlib.suppress(Exception):
+        dock.setMaximumWidth(_DOCK_WIDTH)   # #45: the canvas keeps the rest
 
     # Load the first field once the event loop is running so the (empty) window
     # paints immediately instead of hanging on a pre-run() load.
