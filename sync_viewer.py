@@ -10,6 +10,9 @@ Usage:
     python sync_viewer.py
 Env overrides (optional):
     BRIEFLOW_OUTPUT   path to the brieflow_output dir
+    PLATE             aligned plate index N: phenotype/aligned_N + sbs/aligned_N +
+                      merge/parquets/N together (default 4 on GCS, 1 locally);
+                      PHE_ZARR / SBS_ZARR / MERGE_PARQUET still override individually
     WELL_IMAGE_ZARR   positions-rendered well mosaic (default merge/images/<plate>/<row>/<col>/phenotype_well.zarr)
     PLACEMENT_PARQUET positions placement for the well (default merge/parquets/<plate>/<row>/<col>/positions_placement.parquet)
     WELL_POINTS_MAX   max matched cells drawn in Whole-well mode (default 150000)
@@ -70,10 +73,23 @@ def _well_paths(base, plate, row, col, is_gcs):
     return (str(b / "merge" / "images" / plate / row / col / "phenotype_well.zarr"),
             str(b / "merge" / "parquets" / plate / row / col / "positions_placement.parquet"))
 
+def _aligned_paths(base, plate, is_gcs):
+    """(phenotype zarr, sbs zarr) for one aligned plate index — the pair brieflow
+    writes as ``phenotype/aligned_<N>.zarr`` / ``sbs/aligned_<N>.zarr`` (#11)."""
+    if is_gcs:
+        b = str(base).rstrip("/")
+        return f"{b}/phenotype/aligned_{plate}.zarr", f"{b}/sbs/aligned_{plate}.zarr"
+    b = Path(base)
+    return str(b / "phenotype" / f"aligned_{plate}.zarr"), str(b / "sbs" / f"aligned_{plate}.zarr")
+
+
 # Merge table with cross-modality matched cells. Path pattern:
 #   BASE/merge/parquets/{plate}/{row}/{col}/merge_final.parquet
-# Plate index is derived from the aligned-zarr name in both branches and is
-# overridable via PLATE / MERGE_PARQUET; env vars win throughout.
+# #11: ONE knob. `PLATE=<N>` picks phenotype/aligned_N + sbs/aligned_N + merge
+# parquets/N together; explicit PHE_ZARR / SBS_ZARR / MERGE_PARQUET still win.
+# Without PLATE the plate index is derived from the phenotype zarr name, so the
+# three can't drift (a mismatched plate silently shows no gene overlay).
+_PLATE_REQ = os.environ.get("PLATE")
 if IS_GCS:
     # String joins, not pathlib: Path() collapses the "gs://" double slash. The
     # GCS plate has no plate/well group metadata (Zarr v3, image groups only at
@@ -81,11 +97,10 @@ if IS_GCS:
     # tolerates either being absent. Zarr names default to run 260827; override
     # per run with SBS_ZARR / PHE_ZARR / MERGE_PARQUET.
     BASE = RAW_BASE.rstrip("/")
-    SBS_ZARR = os.environ.get("SBS_ZARR", f"{BASE}/sbs/aligned_4.zarr")
-    PHE_ZARR = os.environ.get("PHE_ZARR", f"{BASE}/phenotype/aligned_4.zarr")
-    # A wrong plate = no gene overlay, silently (_add_points is tolerant), so
-    # derive it from the zarr name instead of hardcoding. Override with PLATE.
-    _PLATE = os.environ.get("PLATE", _plate_from_zarr(PHE_ZARR))
+    _phe_default, _sbs_default = _aligned_paths(BASE, _PLATE_REQ or "4", True)
+    SBS_ZARR = os.environ.get("SBS_ZARR", _sbs_default)
+    PHE_ZARR = os.environ.get("PHE_ZARR", _phe_default)
+    _PLATE = _PLATE_REQ or _plate_from_zarr(PHE_ZARR)
     MERGE_PARQUET = os.environ.get(
         "MERGE_PARQUET",
         f"{BASE}/merge/parquets/{_PLATE}/{_MW_ROW}/{_MW_COL}/merge_final.parquet",
@@ -95,9 +110,10 @@ else:
     # GCS branch so a local mount can point at any plate (e.g. /mnt/brieflow plates
     # 4+5). Default stays aligned_1 for the original single-plate Cheaha layout.
     BASE = Path(RAW_BASE)
-    SBS_ZARR = Path(os.environ.get("SBS_ZARR", str(BASE / "sbs/aligned_1.zarr")))
-    PHE_ZARR = Path(os.environ.get("PHE_ZARR", str(BASE / "phenotype/aligned_1.zarr")))
-    _PLATE = os.environ.get("PLATE", _plate_from_zarr(PHE_ZARR))
+    _phe_default, _sbs_default = _aligned_paths(BASE, _PLATE_REQ or "1", False)
+    SBS_ZARR = Path(os.environ.get("SBS_ZARR", _sbs_default))
+    PHE_ZARR = Path(os.environ.get("PHE_ZARR", _phe_default))
+    _PLATE = _PLATE_REQ or _plate_from_zarr(PHE_ZARR)
     MERGE_PARQUET = Path(os.environ.get(
         "MERGE_PARQUET",
         str(BASE / "merge" / "parquets" / _PLATE / _MW_ROW / _MW_COL / "merge_final.parquet"),
@@ -1408,6 +1424,13 @@ if __name__ == "__main__":
 
     fields = _field_paths(phe_well)
     print(f"Found {len(fields)} phenotype fields (showing first): {fields[:5]}")
+    print(f"Plate {_PLATE}: PHE={PHE_ZARR}  SBS={SBS_ZARR}  merge={MERGE_PARQUET}")
+    # #11: a wrong plate used to fail silently (no gene overlay). Say so up front.
+    try:
+        ds.dataset(str(MERGE_PARQUET)).schema
+    except Exception as e:
+        print(f"WARNING: merge table unreadable at {MERGE_PARQUET} ({e}); "
+              f"gene overlays and Whole-well matches will be EMPTY — check PLATE")
 
     # Channel labels once at startup (plate-level metadata is field-invariant): the
     # channel count comes from the first field's c-dim; labels prefer plate-root
