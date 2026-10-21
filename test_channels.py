@@ -148,3 +148,9 @@ def test_parse_channel_labels_env():
     assert sv._parse_channel_labels("MAP2, STMN2_CE,,DAPI ") == ["MAP2", "STMN2_CE", "DAPI"]
     assert sv._parse_channel_labels("") == []
     assert sv._parse_channel_labels(None) == []
+
+
+def test_overlay_cap_default_is_the_measured_eight():
+    # #34: 8 channels measured at ~1.2 s/layer add and a 60 ms frame in the image; env overrides.
+    import os
+    assert sv.CAP == 8 or "PHE_OVERLAY_CAP" in os.environ

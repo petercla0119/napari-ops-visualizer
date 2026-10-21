@@ -16,6 +16,7 @@ Env overrides (optional):
     WELL_IMAGE_ZARR   positions-rendered well mosaic (default merge/images/<plate>/<row>/<col>/phenotype_well.zarr)
     PLACEMENT_PARQUET positions placement for the well (default merge/parquets/<plate>/<row>/<col>/positions_placement.parquet)
     WELL_POINTS_MAX   max matched cells drawn in Whole-well mode (default 150000)
+    PHE_OVERLAY_CAP   max channels in the tile-mode channel overlay (default 8)
     PHE_CHANNEL_LABELS comma list of phenotype channel names (marker names from the
                       brieflow config's preprocess.phenotype_channels_metadata); wins
                       over store metadata, which predates brieflow #42 on current data
@@ -282,7 +283,11 @@ def _channel_display(zarr_root, field_url, n):
 
 # ── layer loading ─────────────────────────────────────────────────────────────
 _PALETTE = ["blue", "green", "red", "magenta", "yellow", "cyan", "orange", "purple"]
-CAP = 4  # max channels in the opt-in overlay (issue #7 suggested 2–4); tune here.
+# Max channels in the opt-in tile-mode overlay (#7, raised in #34). Measured in the
+# image under Xvfb on plate 4 A1 field 443 (bench: 1/2/4/8 channels → add 4.3/2.9/5.0/9.4 s,
+# pan draw 0.016/0.029/0.032/0.060 s, RSS 1.0/1.2/1.6/2.1 GB): 8 = every marker of this
+# screen at ~1.2 s per layer and a 60 ms frame. Override with PHE_OVERLAY_CAP.
+CAP = int(os.environ.get("PHE_OVERLAY_CAP", "8"))
 
 
 def _contrast_limits(data):
