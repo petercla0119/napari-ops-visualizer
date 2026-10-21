@@ -20,6 +20,7 @@ Env overrides (optional):
 """
 
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -744,6 +745,36 @@ def canvas_points(df, placement, canvas):
     return coords, features, len(df) - len(sub)
 
 
+# The whole-well inputs are read once and kept: the Whole-well toggle and the gene
+# query (#6) share them, so a query after the toggle costs no I/O. maxsize=1 =
+# one well per process (the viewer is one well per launch). Failures raise, so a
+# bad read is never cached; callers keep their tolerant try/except.
+_WELL_COLS = ["tile", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"]
+
+
+@functools.lru_cache(maxsize=1)
+def _well_table(parquet_path):
+    """The 6-column merge table for the whole well (pandas), read once."""
+    return ds.dataset(str(parquet_path)).to_table(columns=_WELL_COLS).to_pandas()
+
+
+@functools.lru_cache(maxsize=1)
+def _placement_for(placement_path):
+    """brieflow's phenotype placement for the well, read once."""
+    import placement as _placement  # vendored reader; shipped by Dockerfile.gcp
+
+    return _placement.load_placement(str(placement_path))["phenotype"]
+
+
+@functools.lru_cache(maxsize=1)
+def _canvas_for(well_image_url):
+    """`positions_canvas` attrs of the well mosaic, read once; raises when absent."""
+    canvas = _read_zarr_attrs(str(well_image_url)).get("positions_canvas")
+    if not canvas:
+        raise ValueError(f"{well_image_url} has no positions_canvas attribute")
+    return canvas
+
+
 def load_well_points(parquet_path, placement_path, canvas, limit=None, seed=0):
     """All PHE matched cells of the well on the well canvas, sampled to `limit`.
 
@@ -755,12 +786,9 @@ def load_well_points(parquet_path, placement_path, canvas, limit=None, seed=0):
     limit = WELL_POINTS_MAX if limit is None else int(limit)
     empty = (np.empty((0, 2), dtype=float),
              {"cell_barcode_0": [], "gene": [], "distance": []}, 0)
-    cols = ["tile", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"]
     try:
-        import placement as _placement  # vendored reader; shipped by Dockerfile.gcp
-
-        df = ds.dataset(str(parquet_path)).to_table(columns=cols).to_pandas()
-        placement = _placement.load_placement(str(placement_path))["phenotype"]
+        df = _well_table(str(parquet_path))
+        placement = _placement_for(str(placement_path))
     except Exception as e:
         print(f"whole well: cannot load points ({e})")
         return empty
@@ -771,6 +799,74 @@ def load_well_points(parquet_path, placement_path, canvas, limit=None, seed=0):
     if dropped:
         print(f"whole well: {dropped} cells on tiles missing from the placement were skipped")
     return coords, features, total
+
+
+def gene_matches(df, gene):
+    """Rows of the well table whose PHE gene call (`gene_symbol_0`) is `gene`,
+    case-insensitive, whitespace-trimmed. Empty/None gene → empty frame."""
+    g = (gene or "").strip().upper()
+    if not g:
+        return df.iloc[0:0]
+    # fillna before the cast: astype(str) would turn nulls into "None" and make
+    # "none" match every unmapped cell (189k on plate 4 A1).
+    return df[df["gene_symbol_0"].fillna("").astype(str).str.upper() == g]
+
+
+def _attach_well_points_behaviour(viewer, layer, feats):
+    """Size-slider sync + hover status shared by every well-scale Points layer."""
+    def _sync_size(_evt, ly=layer):
+        ly.size = ly.current_size
+    layer.events.current_size.connect(_sync_size)
+
+    def _hover(ly, event):
+        try:
+            value = ly.get_value(event.position, view_direction=event.view_direction,
+                                 dims_displayed=event.dims_displayed, world=True)
+            viewer.status = _well_hover_status(feats, value)
+        except Exception:
+            pass
+    layer.mouse_move_callbacks.append(_hover)
+
+
+_GENE_LAYER_PREFIX = "gene "
+# "Next hit" camera zoom (canvas px per screen px⁻¹): 0.5 ≈ 2,000 canvas px ≈ 650 µm
+# across a 1k-px view at 0.325 µm/px — a few cells around the ring. Tune here.
+_HIT_ZOOM = 0.5
+# Hits must stay visible at full-well zoom (104k px canvas on a ~1k px screen),
+# where data-sized points are sub-pixel: the lower canvas limit keeps every ring
+# >= 8 screen px, and it shrinks to a cell-sized ring once zoomed in.
+_GENE_CANVAS_SIZE_LIMITS = (8, 10000)
+
+
+def _remove_gene_layers(viewer):
+    for ly in list(viewer.layers):
+        if str(getattr(ly, "name", "")).startswith(_GENE_LAYER_PREFIX):
+            viewer.layers.remove(ly)
+
+
+def _add_gene_layer(viewer, gene, df, placement, canvas):
+    """Replace the gene layer with one ring per cell of `gene` on the well canvas.
+    Returns (coords (N,2), sorted tile list). Empty `df` → no layer, empty result."""
+    _remove_gene_layers(viewer)
+    coords, feats, dropped = canvas_points(df, placement, canvas)
+    if dropped:
+        print(f"gene query: {dropped} cells on tiles missing from the placement were skipped")
+    if not len(coords):
+        return coords, []
+    with _quiet_selection(viewer):
+        layer = viewer.add_points(
+            coords,
+            name=f"{_GENE_LAYER_PREFIX}{str(gene).strip().upper()}",
+            features=feats,
+            symbol="ring",
+            face_color="yellow",
+            border_color="yellow",
+            size=_POINT_SIZE * 6,   # ponytail: fixed ring; the slider adjusts
+            canvas_size_limits=_GENE_CANVAS_SIZE_LIMITS,
+        )
+        _attach_well_points_behaviour(viewer, layer, feats)
+    tiles = sorted(int(t) for t in df["tile"].unique())
+    return coords, tiles
 
 
 def _well_hover_status(features, index) -> str:
@@ -820,19 +916,7 @@ def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet):
                 visible=True,
             )
             names.append("PHE well matches")
-
-            def _sync_size(_evt, ly=layer):
-                ly.size = ly.current_size
-            layer.events.current_size.connect(_sync_size)
-
-            def _hover(ly, event):
-                try:
-                    value = ly.get_value(event.position, view_direction=event.view_direction,
-                                         dims_displayed=event.dims_displayed, world=True)
-                    viewer.status = _well_hover_status(feats, value)
-                except Exception:
-                    pass
-            layer.mouse_move_callbacks.append(_hover)
+            _attach_well_points_behaviour(viewer, layer, feats)
     viewer.reset_view()
     shape = tuple(int(v) for v in pyramids[0].shape[-2:])
     status = (f"Whole well: {len(pyramids)} levels {shape}, "
@@ -1023,6 +1107,17 @@ class FieldNavigator(Container):
         # mode — per-field widgets are disabled while it is on.
         self._show_well = CheckBox(text="Whole well", value=False)
         self._well_names: list[str] = []
+        # Gene query (issue #6): type a symbol → every matched cell of that gene
+        # ringed on the well mosaic + a count; "Next hit" steps the camera through
+        # them. Works from either mode (Find switches Whole well on). ponytail: a
+        # LineEdit (+ a lazy Qt completer over the genes present), not a 19,697-item
+        # ComboBox — see the field-combo note above.
+        self._gene = LineEdit(label="Gene")
+        self._find = PushButton(text="Find gene")
+        self._next_hit = PushButton(text="Next hit ▶", enabled=False)
+        self._hits = np.empty((0, 2), dtype=float)
+        self._hit_tiles: list[int] = []
+        self._hit = -1
 
         self._prev.clicked.connect(self._go_prev)
         self._next.clicked.connect(self._go_next)
@@ -1032,11 +1127,14 @@ class FieldNavigator(Container):
         self._channels.changed.connect(self._on_channel_select)
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
         self._show_well.changed.connect(self._toggle_well)
+        self._find.clicked.connect(self._find_gene)
+        self._next_hit.clicked.connect(self._go_next_hit)
 
         super().__init__(
             widgets=[self._status, self._jump, self._prev, self._next,
                      self._load, self._show_sbs, self._show_masks,
-                     self._channels, self._show_channels, self._show_well],
+                     self._channels, self._show_channels, self._show_well,
+                     self._gene, self._find, self._next_hit],
             label="Field Navigator",
         )
         # NB: the first field is loaded AFTER the event loop starts (see
@@ -1133,7 +1231,74 @@ class FieldNavigator(Container):
             for w in per_field:
                 w.enabled = True
             self._well_names = []
-            self._go_load()
+            self._clear_hits()
+            self._go_load()   # clears layers, gene layer included
+
+    # ── gene query (#6) ────────────────────────────────────────────────────────
+    def _clear_hits(self):
+        self._hits = np.empty((0, 2), dtype=float)
+        self._hit_tiles = []
+        self._hit = -1
+        self._next_hit.enabled = False
+
+    def _find_gene(self):
+        """Ring every matched cell of the typed gene on the well mosaic + count."""
+        gene = str(self._gene.value).strip()
+        try:
+            if not gene:
+                _remove_gene_layers(self._viewer)
+                self._clear_hits()
+                self._status.value = "Gene query cleared"
+                return
+            if not self._show_well.value:
+                self._show_well.value = True       # fires _toggle_well
+                if not self._show_well.value:      # no well image: it unticked itself
+                    return
+            table = _well_table(MERGE_PARQUET)
+            self._install_gene_completer(table)
+            sub = gene_matches(table, gene)
+            coords, tiles = _add_gene_layer(self._viewer, gene, sub,
+                                            _placement_for(PLACEMENT_PARQUET),
+                                            _canvas_for(WELL_IMAGE_ZARR))
+            self._hits, self._hit_tiles, self._hit = coords, tiles, -1
+            self._next_hit.enabled = len(coords) > 0
+            self._status.value = (f"{len(sub):,} cells for {gene.upper()} in well {WELL}"
+                                  f" across {len(tiles)} tiles")
+            print(self._status.value)
+        except Exception as e:
+            self._status.value = f"gene query failed: {e}"
+            print(self._status.value)
+
+    def _go_next_hit(self):
+        """Centre the camera on the next hit of the current gene query."""
+        n = len(self._hits)
+        if not n:
+            return
+        self._hit = (self._hit + 1) % n
+        row, col = (float(v) for v in self._hits[self._hit])
+        self._viewer.camera.center = (0, row, col)   # CYX mosaic → 3 dims, 2D view uses y/x
+        self._viewer.camera.zoom = _HIT_ZOOM
+        self._status.value = (f"hit {self._hit + 1}/{n}  ({str(self._gene.value).strip().upper()})"
+                              f"  canvas ({row:.0f}, {col:.0f})")
+
+    def _install_gene_completer(self, table):
+        """Once: a case-insensitive contains-match popup over the genes present in
+        the well (lazy Qt model — no startup cost, unlike a populated ComboBox).
+        Enhancement only: any failure leaves the plain text field."""
+        if getattr(self, "_gene_completer", None) is not None:
+            return
+        try:
+            from qtpy.QtCore import Qt
+            from qtpy.QtWidgets import QCompleter
+            genes = sorted(str(g) for g in table["gene_symbol_0"].dropna().unique())
+            comp = QCompleter(genes, self._gene.native)
+            comp.setCaseSensitivity(Qt.CaseInsensitive)
+            comp.setFilterMode(Qt.MatchContains)
+            self._gene.native.setCompleter(comp)
+            self._gene_completer = comp
+        except Exception as e:
+            print(f"gene completer skipped: {e}")
+            self._gene_completer = False
 
     def _on_channel_select(self, value):
         """Picker selection changed: cap to CAP (with a visible warning) and rebuild."""
