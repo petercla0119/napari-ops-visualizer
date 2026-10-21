@@ -104,6 +104,7 @@ class _FakeLayer:
         self.name = kw.get("name")
         self.events = _Events()
         self.mouse_move_callbacks = []
+        self.mouse_drag_callbacks = []
         self.size = self.current_size = kw.get("size", 12)
 
 
