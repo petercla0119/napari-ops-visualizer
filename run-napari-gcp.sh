@@ -38,6 +38,11 @@ MERGE_PARQUET=${MERGE_PARQUET:-${BRIEFLOW_OUTPUT}/merge/parquets/4/${_ROW}/${_CO
 # a Retina laptop; raise for a >4K display.
 XPRA_XVFB_SCREEN=${XPRA_XVFB_SCREEN:-3840x2160x24+32}
 
+# Whole-well points cap (#31). Only forwarded when set, so sync_viewer.py stays the
+# single owner of the default:  WELL_POINTS_MAX=150000 bash run-napari-gcp.sh
+POINTS_ENV=()
+[ -n "${WELL_POINTS_MAX:-}" ] && POINTS_ENV=(-e "WELL_POINTS_MAX=${WELL_POINTS_MAX}")
+
 # Keep the xpra server (and container) alive when the browser tab closes/reloads.
 # The napari-xpra image defaults to exit-with-client=yes, so a reload tears the
 # whole session down and the container exits -> the IAP tunnel then gets
@@ -71,6 +76,7 @@ docker run -d --name "$CONTAINER" \
     -e "PHE_CHANNEL_LABELS=${PHE_CHANNEL_LABELS}" \
     -e "NUMBA_CACHE_DIR=/cache/numba" \
     -v "${NUMBA_CACHE}:/cache/numba" \
+    "${POINTS_ENV[@]}" \
     "${DATA_MOUNT[@]}" \
     "$IMAGE"
 

@@ -223,3 +223,14 @@ def test_dockerfile_ships_placement_module():
     dockerfile = (Path(__file__).parent / "Dockerfile.gcp").read_text()
     copies = [ln for ln in dockerfile.splitlines() if ln.strip().startswith("COPY")]
     assert any("placement.py" in ln for ln in copies), copies
+
+
+def test_gcp_launcher_forwards_the_points_cap():
+    # #31: the browser loop relaunches with different caps; the launcher must pass it in.
+    src = (Path(__file__).parent / "run-napari-gcp.sh").read_text()
+    assert 'WELL_POINTS_MAX=${WELL_POINTS_MAX}' in src and '"${POINTS_ENV[@]}"' in src
+
+
+def test_points_cap_default_is_the_measured_one():
+    # #31: 150k judged responsive in the browser on 2026-10-21; env still overrides.
+    assert sv.WELL_POINTS_MAX == 150000 or "WELL_POINTS_MAX" in __import__("os").environ

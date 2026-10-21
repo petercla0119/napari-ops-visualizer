@@ -12,7 +12,7 @@ Env overrides (optional):
     BRIEFLOW_OUTPUT   path to the brieflow_output dir
     WELL_IMAGE_ZARR   positions-rendered well mosaic (default merge/images/<plate>/<row>/<col>/phenotype_well.zarr)
     PLACEMENT_PARQUET positions placement for the well (default merge/parquets/<plate>/<row>/<col>/positions_placement.parquet)
-    WELL_POINTS_MAX   max matched cells drawn in Whole-well mode (default 50000)
+    WELL_POINTS_MAX   max matched cells drawn in Whole-well mode (default 150000)
     PHE_CHANNEL_LABELS comma list of phenotype channel names (marker names from the
                       brieflow config's preprocess.phenotype_channels_metadata); wins
                       over store metadata, which predates brieflow #42 on current data
@@ -109,7 +109,11 @@ else:
 _WELL_IMG_DEFAULT, _PLACEMENT_DEFAULT = _well_paths(BASE, _PLATE, _MW_ROW, _MW_COL, IS_GCS)
 WELL_IMAGE_ZARR = os.environ.get("WELL_IMAGE_ZARR", _WELL_IMG_DEFAULT)
 PLACEMENT_PARQUET = os.environ.get("PLACEMENT_PARQUET", _PLACEMENT_DEFAULT)
-WELL_POINTS_MAX = int(os.environ.get("WELL_POINTS_MAX", "50000"))
+# #31: draw time is ~1.7 µs per point per frame on the GPU-less xpra box (pan and
+# zoom alike, colour-independent; bench_well_points.py), so the cap is a linear
+# trade. 150k = ~0.3 s per frame, judged "a little laggy but fine" in the browser
+# on 2026-10-21; 593k (the full well) would be ~1 s per frame.
+WELL_POINTS_MAX = int(os.environ.get("WELL_POINTS_MAX", "150000"))
 
 
 def _parse_channel_labels(value) -> list[str]:
@@ -780,7 +784,7 @@ def load_well_points(parquet_path, placement_path, canvas, limit=None, seed=0):
 
     Returns (coords, features, total_in_table). Column-projected pyarrow read of
     the whole merge table (6 columns), then a random sample: the full table
-    (~600k cells) as napari Points stalls the xpra box. Tolerant like
+    (~600k cells) as napari Points costs ~1 s per frame on the xpra box (#31). Tolerant like
     load_field_matches: unreadable inputs → empty result + print.
     """
     limit = WELL_POINTS_MAX if limit is None else int(limit)
