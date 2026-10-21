@@ -43,8 +43,17 @@ BRIEFLOW_OUTPUT=/data/project/pmigroup/.../brieflow_output WELL=A/1 python3 sync
 
 ## Status & roadmap
 
-Working: synchronized SBS + phenotype field viewer with label overlay, verified
-end-to-end on Cheaha.
+**Full-well phenotype viewing works** as of `gcp-vm @ 9d39cfc` (tag
+`whole-well-working`, 2026-10-21). Tick **Whole well** in the field navigator to
+load the positions-placed phenotype mosaic of the current well (written by brieflow's
+`render_well` step, `merge/images/{plate}/{row}/{col}/phenotype_well.zarr`) with the
+merged PHE↔SBS cell matches overlaid and gene calls on hover. Channel names come from
+the brieflow config (`PHE_CHANNEL_LABELS`). Verified on plate 4 A1 (DAPI + MAP2) from
+the GCS bucket on the `napari-viewer` VM; see `run-napari-gcp.sh` for the env knobs
+(`WELL_IMAGE_ZARR`, `PLACEMENT_PARQUET`, `WELL_POINTS_MAX`).
+
+Also working: synchronized SBS + phenotype field viewer with label overlay
+(verified on Cheaha and GCP), per-cell PHE→SBS identity hover, Show masks.
 
 Next:
 - [ ] Fix SBS axis semantics — the OME metadata labels the size-5 axis `z`, but it
