@@ -1035,9 +1035,26 @@ class _ViewportPoints:
 
     def _apply(self, idx, mode, n_in_view):
         feats = {k: v[idx] for k, v in self.feats.items()}
-        self.layer.data = self.coords[idx]
-        self.layer.face_color = self.rgba[idx]
-        self.layer.features = feats
+        layer = self.layer
+        # Atomic from vispy's point of view: napari re-slices the new data lazily
+        # (async under the Qt loop), while a face_color/features assignment makes
+        # the vispy layer redraw at once with the OLD in-view index list → "index N
+        # is out of bounds for axis 0 with size N" (seen by Claire on Next hit,
+        # 2026-10-21). Block every emitter the vispy layer listens to while the
+        # three fields change, then one refresh re-slices and redraws consistently.
+        blockers = [layer.events.blocker_all()]
+        for sub in ("_face", "_border"):
+            with contextlib.suppress(Exception):
+                blockers.append(getattr(layer, sub).events.blocker_all())
+        with contextlib.ExitStack() as stack:
+            for b in blockers:
+                stack.enter_context(b)
+            with contextlib.suppress(Exception):
+                layer.selected_data = set()
+            layer.data = self.coords[idx]
+            layer.face_color = self.rgba[idx]
+            layer.features = feats
+        layer.refresh()
         self.live.clear()
         self.live.update(feats)
         self.mode = mode
