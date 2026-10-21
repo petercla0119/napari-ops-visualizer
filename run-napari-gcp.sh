@@ -25,6 +25,10 @@ BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT:-gs://broad-brieflow-output-us-c1/260827/brief
 PHE_ZARR=${PHE_ZARR:-${BRIEFLOW_OUTPUT}/phenotype/aligned_4.zarr}
 SBS_ZARR=${SBS_ZARR:-${BRIEFLOW_OUTPUT}/sbs/aligned_4.zarr}
 WELL=${WELL:-A/1}
+# Phenotype channel names for the picker, from the brieflow analysis config
+# (broad-tdp-gws analysis/config/config*.yml -> preprocess.phenotype_channels_metadata,
+# index order). Same markers on every plate of this screen. Override per run.
+PHE_CHANNEL_LABELS=${PHE_CHANNEL_LABELS:-MAP2,STMN2_CE,STMN2_FL,TDP43,DAPI,TOMM20,FUS,DAPI_round2}
 _ROW=${WELL%/*}; _COL=${WELL#*/}
 MERGE_PARQUET=${MERGE_PARQUET:-${BRIEFLOW_OUTPUT}/merge/parquets/4/${_ROW}/${_COL}/merge_final.parquet}
 
@@ -64,6 +68,7 @@ docker run -d --name "$CONTAINER" \
     -e "SBS_ZARR=${SBS_ZARR}" \
     -e "MERGE_PARQUET=${MERGE_PARQUET}" \
     -e "WELL=${WELL}" \
+    -e "PHE_CHANNEL_LABELS=${PHE_CHANNEL_LABELS}" \
     -e "NUMBA_CACHE_DIR=/cache/numba" \
     -v "${NUMBA_CACHE}:/cache/numba" \
     "${DATA_MOUNT[@]}" \
