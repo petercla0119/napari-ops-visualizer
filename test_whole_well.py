@@ -137,6 +137,7 @@ def test_well_hover_status():
 class _Events:
     def __init__(self):
         self.current_size = self
+        self.current_symbol = self
 
     def connect(self, fn):
         pass
@@ -234,3 +235,15 @@ def test_gcp_launcher_forwards_the_points_cap():
 def test_points_cap_default_is_the_measured_one():
     # #31: 150k judged responsive in the browser on 2026-10-21; env still overrides.
     assert sv.WELL_POINTS_MAX == 150000 or "WELL_POINTS_MAX" in __import__("os").environ
+
+
+def test_symbol_and_size_controls_apply_to_all_points():
+    # #22 (and #14): napari's current_symbol/current_size only restyle *selected*
+    # points, so the GUI controls looked dead. Real layer, no viewer needed.
+    from napari.layers import Points
+    layer = Points(np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]), size=12)
+    sv._mirror_current_style(layer)
+    layer.current_symbol = "cross"
+    layer.current_size = 20
+    assert {str(s) for s in layer.symbol} == {"cross"}
+    assert set(np.asarray(layer.size).ravel().tolist()) == {20.0}

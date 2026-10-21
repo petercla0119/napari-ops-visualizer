@@ -92,6 +92,7 @@ def test_canvas_for_requires_the_positions_canvas(monkeypatch):
 class _Events:
     def __init__(self):
         self.current_size = self
+        self.current_symbol = self
 
     def connect(self, fn):
         pass

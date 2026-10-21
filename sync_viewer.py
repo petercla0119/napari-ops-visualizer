@@ -685,6 +685,26 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
             viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible, opacity=0.5)
 
 
+def _mirror_current_style(layer, track_global_size: bool = False):
+    """Make the layer-controls size slider and symbol dropdown apply to ALL points.
+
+    napari's `current_size` / `current_symbol` only restyle the *selected* points
+    (none, normally) — so the GUI looked dead (#14 size, #22 symbol). Mirror both
+    onto the whole layer; `track_global_size` also remembers the size for the
+    next field's layer (the per-field overlay behaviour from #14)."""
+    def _sync_size(_evt, ly=layer):
+        ly.size = ly.current_size
+        if track_global_size:
+            global _POINT_SIZE
+            _POINT_SIZE = ly.current_size
+
+    def _sync_symbol(_evt, ly=layer):
+        ly.symbol = ly.current_symbol
+
+    layer.events.current_size.connect(_sync_size)
+    layer.events.current_symbol.connect(_sync_symbol)
+
+
 def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = True):
     """Matched-cell gene overlay. For PHE this places the aligned SBS gene call
     (gene_symbol_0 @ i_0/j_0) on the phenotype image — the "SBS gene names on
@@ -701,12 +721,7 @@ def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = Tru
                 size=_POINT_SIZE,
                 visible=visible,
             )
-            # mirror current_size→size so the slider resizes ALL points, not just
-            # the empty selection — issue #14.
-            def _sync_size(_evt, ly=layer):
-                global _POINT_SIZE
-                _POINT_SIZE = ly.size = ly.current_size
-            layer.events.current_size.connect(_sync_size)
+            _mirror_current_style(layer, track_global_size=True)   # #14 size, #22 symbol
     except Exception as e:
         print(f"{tag} matches load failed for field {field}: {e}")
 
@@ -817,10 +832,8 @@ def gene_matches(df, gene):
 
 
 def _attach_well_points_behaviour(viewer, layer, feats):
-    """Size-slider sync + hover status shared by every well-scale Points layer."""
-    def _sync_size(_evt, ly=layer):
-        ly.size = ly.current_size
-    layer.events.current_size.connect(_sync_size)
+    """Size/symbol-control sync + hover status shared by every well-scale Points layer."""
+    _mirror_current_style(layer)
 
     def _hover(ly, event):
         try:
