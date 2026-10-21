@@ -148,6 +148,7 @@ class _FakeLayer:
         self.name = name
         self.events = _Events()
         self.mouse_move_callbacks = []
+        self.mouse_drag_callbacks = []
         self.size = self.current_size = 12
 
 
@@ -247,3 +248,75 @@ def test_symbol_and_size_controls_apply_to_all_points():
     layer.current_size = 20
     assert {str(s) for s in layer.symbol} == {"cross"}
     assert set(np.asarray(layer.size).ravel().tolist()) == {20.0}
+
+
+# ── click-to-jump ───────────────────────────────────────────────────────────────
+class _Evt:
+    def __init__(self, pos, etype="mouse_press"):
+        self.pos = pos; self.type = etype; self.button = 1
+        self.position = (0.0, 0.0); self.view_direction = None; self.dims_displayed = [0, 1]
+
+
+class _HitLayer:
+    def __init__(self, idx):
+        self._idx = idx
+
+    def get_value(self, *a, **k):
+        return self._idx
+
+
+def _drive(cb, layer, events):
+    gen = cb(layer, events[0])
+    next(gen)
+    for ev in events[1:]:
+        events[0].type, events[0].pos = ev.type, ev.pos
+        try:
+            next(gen)
+        except StopIteration:
+            return
+
+
+def test_canvas_points_features_carry_tile_and_centroid():
+    placement = _fixture_placement()
+    df = pd.DataFrame({"tile": [320], "i_0": [100.0], "j_0": [200.0],
+                       "cell_barcode_0": ["AAA"], "gene_symbol_0": ["TP53"], "distance": [0.5]})
+    _, feats, _ = sv.canvas_points(df, placement, CANVAS)
+    assert feats["tile"] == [320] and feats["i_0"] == [100.0] and feats["j_0"] == [200.0]
+
+
+def test_click_calls_on_cell_but_drag_does_not():
+    feats = {"tile": [7, 320], "i_0": [1.0, 100.0], "j_0": [2.0, 200.0]}
+    got = []
+    cb = sv._well_click_callback(feats, lambda t, i, j: got.append((t, i, j)))
+    # plain click: press + release at the same spot → jump to point index 1
+    ev = _Evt((50.0, 50.0))
+    _drive(cb, _HitLayer(1), [ev, _Evt((50.0, 51.0), "mouse_release")])
+    assert got == [(320, 100.0, 200.0)]
+    # pan: press, move far, release → nothing
+    ev = _Evt((50.0, 50.0))
+    _drive(cb, _HitLayer(1), [ev, _Evt((80.0, 50.0), "mouse_move"), _Evt((120.0, 50.0), "mouse_release")])
+    assert got == [(320, 100.0, 200.0)]
+    # click on empty canvas → nothing
+    ev = _Evt((50.0, 50.0))
+    _drive(cb, _HitLayer(None), [ev, _Evt((50.0, 50.0), "mouse_release")])
+    assert got == [(320, 100.0, 200.0)]
+
+
+def test_well_layers_get_a_click_callback_only_when_on_cell_given(monkeypatch):
+    viewer = _FakeViewer()
+    container = _FakeContainer([da.zeros((1, 400, 300)), da.zeros((1, 200, 150))])
+    monkeypatch.setattr(sv, "_open_well_image", lambda url: (container, CANVAS))
+    monkeypatch.setattr(sv, "load_well_points", lambda *a, **k: (np.array([[1.0, 2.0]]), {"gene": ["A"], "cell_barcode_0": ["x"], "distance": [0.1], "tile": [5], "i_0": [1.0], "j_0": [2.0]}, 1))
+    monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
+    sv._show_whole_well(viewer, "gs://x/phenotype_well.zarr", "m.parquet", "p.parquet")
+    assert viewer.layers[1].mouse_drag_callbacks == []
+    sv._show_whole_well(viewer, "gs://x/phenotype_well.zarr", "m.parquet", "p.parquet", on_cell=lambda *a: None)
+    assert len(viewer.layers[1].mouse_drag_callbacks) == 1
+
+
+def test_navigator_jump_to_cell_is_wired():
+    src = inspect.getsource(sv.FieldNavigator)
+    assert "def jump_to_cell" in src
+    assert src.count("on_cell=self.jump_to_cell") == 2   # whole-well matches + gene rings
+    body = inspect.getsource(sv.FieldNavigator.jump_to_cell)
+    assert "self._show_well.value = False" in body and "camera.center" in body

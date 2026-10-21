@@ -753,7 +753,7 @@ def canvas_points(df, placement, canvas):
     import placement as _placement
 
     empty = (np.empty((0, 2), dtype=float),
-             {"cell_barcode_0": [], "gene": [], "distance": []})
+             {"cell_barcode_0": [], "gene": [], "distance": [], "tile": [], "i_0": [], "j_0": []})
     if df is None or len(df) == 0:
         return (*empty, 0)
     origin = np.asarray(canvas["origin_um"], dtype=float)
@@ -776,6 +776,10 @@ def canvas_points(df, placement, canvas):
         "cell_barcode_0": sub["cell_barcode_0"].astype(str).tolist(),
         "gene": gene.tolist(),
         "distance": sub["distance"].tolist(),
+        # tile + tile-pixel centroid: what click-to-jump needs to open the cell's tile
+        "tile": sub["tile"].astype(int).tolist(),
+        "i_0": sub["i_0"].astype(float).tolist(),
+        "j_0": sub["j_0"].astype(float).tolist(),
     }
     return coords, features, len(df) - len(sub)
 
@@ -820,7 +824,7 @@ def load_well_points(parquet_path, placement_path, canvas, limit=None, seed=0):
     """
     limit = WELL_POINTS_MAX if limit is None else int(limit)
     empty = (np.empty((0, 2), dtype=float),
-             {"cell_barcode_0": [], "gene": [], "distance": []}, 0)
+             {"cell_barcode_0": [], "gene": [], "distance": [], "tile": [], "i_0": [], "j_0": []}, 0)
     try:
         df = _well_table(str(parquet_path))
         placement = _placement_for(str(placement_path))
@@ -847,8 +851,38 @@ def gene_matches(df, gene):
     return df[df["gene_symbol_0"].fillna("").astype(str).str.upper() == g]
 
 
-def _attach_well_points_behaviour(viewer, layer, feats):
-    """Size/symbol-control sync + hover status shared by every well-scale Points layer."""
+# A press→release with less canvas movement than this is a click, not a pan.
+_CLICK_SLOP_PX = 4
+
+
+def _well_click_callback(feats, on_cell):
+    """napari mouse_drag callback (generator): a plain left click on a point calls
+    ``on_cell(tile, i_0, j_0)`` for that cell; a drag (pan) does nothing."""
+    def _click(ly, event):
+        if getattr(event, "button", 1) != 1:
+            return
+        start = np.asarray(getattr(event, "pos", (0.0, 0.0)), dtype=float)
+        yield
+        while event.type == "mouse_move":
+            yield
+        try:
+            moved = np.hypot(*(np.asarray(event.pos, dtype=float) - start)) > _CLICK_SLOP_PX
+            if moved:
+                return
+            idx = ly.get_value(event.position, view_direction=event.view_direction,
+                               dims_displayed=event.dims_displayed, world=True)
+            if idx is None:
+                return
+            i = int(idx)
+            on_cell(int(feats["tile"][i]), float(feats["i_0"][i]), float(feats["j_0"][i]))
+        except Exception as e:
+            print(f"click-to-jump skipped: {e}")
+    return _click
+
+
+def _attach_well_points_behaviour(viewer, layer, feats, on_cell=None):
+    """Size/symbol-control sync + hover status shared by every well-scale Points
+    layer; with `on_cell`, a click on a point jumps to that cell's tile."""
     _mirror_current_style(layer)
 
     def _hover(ly, event):
@@ -859,6 +893,8 @@ def _attach_well_points_behaviour(viewer, layer, feats):
         except Exception:
             pass
     layer.mouse_move_callbacks.append(_hover)
+    if on_cell is not None:
+        layer.mouse_drag_callbacks.append(_well_click_callback(feats, on_cell))
 
 
 _GENE_LAYER_PREFIX = "gene "
@@ -869,6 +905,9 @@ _HIT_ZOOM = 0.5
 # where data-sized points are sub-pixel: the lower canvas limit keeps every ring
 # >= 8 screen px, and it shrinks to a cell-sized ring once zoomed in.
 _GENE_CANVAS_SIZE_LIMITS = (8, 10000)
+# Click-to-jump camera zoom in tile mode (screen px per data px): ~700 px of a
+# ~3k-px tile across a 1k-px view — the cell and its neighbours. Tune here.
+_CELL_ZOOM = 1.5
 
 
 def _remove_gene_layers(viewer):
@@ -877,7 +916,7 @@ def _remove_gene_layers(viewer):
             viewer.layers.remove(ly)
 
 
-def _add_gene_layer(viewer, gene, df, placement, canvas):
+def _add_gene_layer(viewer, gene, df, placement, canvas, on_cell=None):
     """Replace the gene layer with one ring per cell of `gene` on the well canvas.
     Returns (coords (N,2), sorted tile list). Empty `df` → no layer, empty result."""
     _remove_gene_layers(viewer)
@@ -897,7 +936,7 @@ def _add_gene_layer(viewer, gene, df, placement, canvas):
             size=_POINT_SIZE * 6,   # ponytail: fixed ring; the slider adjusts
             canvas_size_limits=_GENE_CANVAS_SIZE_LIMITS,
         )
-        _attach_well_points_behaviour(viewer, layer, feats)
+        _attach_well_points_behaviour(viewer, layer, feats, on_cell)
     tiles = sorted(int(t) for t in df["tile"].unique())
     return coords, tiles
 
@@ -915,7 +954,7 @@ def _well_hover_status(features, index) -> str:
             f"  d={float(features['distance'][i]):.2f}px")
 
 
-def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet):
+def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet, on_cell=None):
     """Replace the current layers with the whole-well view: ONE multiscale image
     layer of the positions-rendered mosaic plus ONE points layer of (sampled)
     matched cells with gene colouring and a hover status. Returns
@@ -949,7 +988,7 @@ def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet):
                 visible=True,
             )
             names.append("PHE well matches")
-            _attach_well_points_behaviour(viewer, layer, feats)
+            _attach_well_points_behaviour(viewer, layer, feats, on_cell)
     viewer.reset_view()
     shape = tuple(int(v) for v in pyramids[0].shape[-2:])
     status = (f"Whole well: {len(pyramids)} levels {shape}, "
@@ -1247,7 +1286,8 @@ class FieldNavigator(Container):
                      self._show_masks, self._channels, self._show_channels)
         if value:
             names, status = _show_whole_well(self._viewer, WELL_IMAGE_ZARR,
-                                             MERGE_PARQUET, PLACEMENT_PARQUET)
+                                             MERGE_PARQUET, PLACEMENT_PARQUET,
+                                             on_cell=self.jump_to_cell)
             self._status.value = status
             if not names:
                 # no store for this well: stay in field mode, untick quietly
@@ -1266,6 +1306,22 @@ class FieldNavigator(Container):
             self._well_names = []
             self._clear_hits()
             self._go_load()   # clears layers, gene layer included
+
+    def jump_to_cell(self, tile, i, j):
+        """Click-to-jump: leave Whole-well mode for the cell's tile and centre on
+        the cell at tile pixels (i, j). Also the hook #29/#33/#36 build on."""
+        tile = str(int(tile))
+        if tile not in self._fields:
+            self._status.value = f"tile {tile} is not in this well's field list"
+            return
+        self._jump.value = tile
+        if self._show_well.value:
+            self._show_well.value = False      # fires _toggle_well(False) → _go_load()
+        else:
+            self._go_load()
+        self._viewer.camera.center = (0, float(i), float(j))   # (c, y, x) field image
+        self._viewer.camera.zoom = _CELL_ZOOM
+        self._status.value = f"Field: {tile}  ({self._idx + 1}/{len(self._fields)})  cell at ({i:.0f}, {j:.0f})"
 
     # ── gene query (#6) ────────────────────────────────────────────────────────
     def _clear_hits(self):
@@ -1292,7 +1348,8 @@ class FieldNavigator(Container):
             sub = gene_matches(table, gene)
             coords, tiles = _add_gene_layer(self._viewer, gene, sub,
                                             _placement_for(PLACEMENT_PARQUET),
-                                            _canvas_for(WELL_IMAGE_ZARR))
+                                            _canvas_for(WELL_IMAGE_ZARR),
+                                            on_cell=self.jump_to_cell)
             self._hits, self._hit_tiles, self._hit = coords, tiles, -1
             self._next_hit.enabled = len(coords) > 0
             self._status.value = (f"{len(sub):,} cells for {gene.upper()} in well {WELL}"
