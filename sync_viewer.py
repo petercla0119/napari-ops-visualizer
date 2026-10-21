@@ -1478,6 +1478,7 @@ class FieldNavigator(Container):
         self._channels = Select(
             label=f"Channels (≤{CAP})",
             choices=[(lab, i) for i, lab in enumerate(self._ch_labels)],
+            tooltip="Pick markers to overlay (ctrl/cmd-click for several); turns the overlay on",
         )
         self._show_channels = CheckBox(text="Show channel overlay", value=False)
         # Whole-well mode (issues #3/#8): swap the per-field view for the
@@ -1782,6 +1783,11 @@ class FieldNavigator(Container):
             self._status.value = f"Channel overlay capped at {CAP}"
             print(f"channel overlay capped at {CAP}; extra selections ignored")
         self._overlay_indices = idx
+        if idx and not self._show_channels.value:
+            # #46: picking a channel means "show it" — turn the overlay on; its
+            # handler rebuilds, so no second rebuild here (each layer ~1 s on xpra).
+            self._show_channels.value = True
+            return
         self._rebuild_overlay()
 
     def _rebuild_overlay(self):
@@ -1798,6 +1804,8 @@ class FieldNavigator(Container):
             self._overlay_names = _add_channel_overlay(
                 self._viewer, self._phe, self._fields[self._idx],
                 self._overlay_indices, self._ch_labels, self._ch_colors)
+        picked = ", ".join(self._ch_labels[i] for i in self._overlay_indices if i < len(self._ch_labels))
+        self._status.value = f"Overlay: {picked} [{self._fields[self._idx]}]"
 
     def _attach_cell_identity(self):
         """Attach a hover callback to the PHE cells labels layer that shows SBS identity.
