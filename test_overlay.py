@@ -400,3 +400,40 @@ def test_load_field_real_viewer(tmp_path, monkeypatch):
         assert viewer.layers["PHE matches [0]"].data.tolist() == [[40.0, 41.0]]
     finally:
         viewer.close()
+
+
+# ── issue #20: SBS cycles must come from the matched site, not the PHE index ──
+def test_matched_sbs_site_for_tile(merge_parquet):
+    assert sv.matched_sbs_site(merge_parquet, 1) == 5
+
+
+def test_matched_sbs_site_picks_dominant_site(tmp_path):
+    df = _full_df().iloc[[0, 0, 2]].copy()      # tile 0 → sites 5, 5, 6
+    df["tile"] = 0
+    assert sv.matched_sbs_site(_write_merge(tmp_path / "m.parquet", df), "0") == 5
+
+
+def test_matched_sbs_site_none_when_unmatched_or_unreadable(merge_parquet, tmp_path):
+    assert sv.matched_sbs_site(merge_parquet, 7) is None
+    assert sv.matched_sbs_site(merge_parquet, "x") is None
+    assert sv.matched_sbs_site(tmp_path / "missing.parquet", 1) is None
+
+
+def test_load_field_loads_sbs_at_matched_site(monkeypatch, merge_parquet):
+    monkeypatch.setattr(sv, "MERGE_PARQUET", merge_parquet)
+    calls = []
+    monkeypatch.setattr(sv, "_load_modality",
+                        lambda viewer, well, field, tag, **kw: calls.append((tag, field)))
+    viewer = types.SimpleNamespace(layers=[], reset_view=lambda: None)
+    sv._load_field(viewer, "sbs", "phe", "1", show_sbs=True)
+    assert calls == [("PHE", "1"), ("SBS", "5")]
+
+
+def test_load_field_falls_back_to_phe_index_when_unmatched(monkeypatch, merge_parquet):
+    monkeypatch.setattr(sv, "MERGE_PARQUET", merge_parquet)
+    calls = []
+    monkeypatch.setattr(sv, "_load_modality",
+                        lambda viewer, well, field, tag, **kw: calls.append((tag, field)))
+    viewer = types.SimpleNamespace(layers=[], reset_view=lambda: None)
+    sv._load_field(viewer, "sbs", "phe", "7", show_sbs=True)
+    assert calls == [("PHE", "7"), ("SBS", "7")]
