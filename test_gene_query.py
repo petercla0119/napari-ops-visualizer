@@ -1,4 +1,4 @@
-"""Gene query (issue #6): cached well inputs, the gene filter, the ring layer, navigator wiring.
+"""Gene query (issue #6): cached well inputs, the gene filter, the marker layer, navigator wiring.
 
 Same conventions as test_whole_well.py: fixture placement, a fake viewer instead of napari,
 widget wiring checked by source inspection.
@@ -137,7 +137,7 @@ def test_add_gene_layer_rings_every_hit_and_replaces_itself(monkeypatch):
     exp, _, _ = sv.canvas_points(sv.gene_matches(df, "tp53"), placement, CANVAS)
     np.testing.assert_allclose(coords, exp)
     kw = viewer.layers[1].kw
-    assert kw["symbol"] == "ring" and kw["canvas_size_limits"][0] >= 8
+    assert kw["symbol"] == "cross" and kw["canvas_size_limits"][0] >= 8
     assert kw["features"]["gene"] == ["TP53", "tp53"]
     assert len(viewer.layers[1].mouse_move_callbacks) == 1
 
@@ -199,6 +199,6 @@ def test_tile_gene_layer_rings_only_the_loaded_tile():
     hits = pd.DataFrame({"tile": [5, 7, 7], "i_0": [1.0, 2.0, 3.0], "j_0": [1.0, 2.0, 3.0]})
     assert sv._add_tile_gene_layer(viewer, "tp53", hits, "7") == 2
     assert [ly.name for ly in viewer.layers] == ["PHE [7]", "gene TP53 [7]"]
-    assert len(viewer.layers[1].coords) == 2 and viewer.layers[1].kw["symbol"] == "ring"
+    assert len(viewer.layers[1].coords) == 2 and viewer.layers[1].kw["symbol"] == "cross"
     assert sv._add_tile_gene_layer(viewer, "tp53", hits, "9") == 0       # replaces, draws nothing
     assert [ly.name for ly in viewer.layers] == ["PHE [7]"]

@@ -1113,7 +1113,7 @@ _GENE_LAYER_PREFIX = "gene "
 _HIT_ZOOM = 0.5
 # Hits must stay visible at full-well zoom (104k px canvas on a ~1k px screen),
 # where data-sized points are sub-pixel: the lower canvas limit keeps every ring
-# >= 8 screen px, and it shrinks to a cell-sized ring once zoomed in.
+# >= 8 screen px, and it shrinks to a cell-sized cross once zoomed in.
 _GENE_CANVAS_SIZE_LIMITS = (8, 10000)
 # Click-to-jump camera zoom in tile mode (screen px per data px): ~700 px of a
 # ~3k-px tile across a 1k-px view — the cell and its neighbours. Tune here.
@@ -1125,7 +1125,7 @@ def gene_hits(table, gene, placement=None, canvas=None):
     sorted by (tile, i_0, j_0) so stepping never bounces between tiles. Columns
     tile, i_0, j_0 (tile pixels) and row, col (well canvas; NaN when no placement
     or canvas is available — tile mode still works without a well image).
-    Returns (hits DataFrame, sorted merge rows) — the rows feed the well ring layer."""
+    Returns (hits DataFrame, sorted merge rows) — the rows feed the well marker layer."""
     import pandas as pd
     sub = gene_matches(table, gene).sort_values(["tile", "i_0", "j_0"]).reset_index(drop=True)
     hits = pd.DataFrame({"tile": sub["tile"].astype(int), "i_0": sub["i_0"].astype(float),
@@ -1160,7 +1160,7 @@ def hit_target(hits, idx, in_well_mode, current_field):
 
 
 def _add_tile_gene_layer(viewer, gene, hits, field):
-    """Tile mode (#33): ring the hits of `gene` that sit in `field` at their tile
+    """Tile mode (#33): mark the hits of `gene` that sit in `field` at their tile
     pixels; replaces any previous gene layer. Returns the number ringed."""
     _remove_gene_layers(viewer)
     try:
@@ -1173,10 +1173,10 @@ def _add_tile_gene_layer(viewer, gene, hits, field):
         viewer.add_points(
             sub[["i_0", "j_0"]].to_numpy(dtype=float),
             name=f"{_GENE_LAYER_PREFIX}{str(gene).strip().upper()} [{field}]",
-            symbol="ring",
+            symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
-            size=_POINT_SIZE * 4,   # ponytail: fixed ring around one cell; slider adjusts
+            size=_POINT_SIZE * 4,   # ponytail: fixed cross on one cell; slider adjusts
         )
     return int(len(sub))
 
@@ -1188,7 +1188,7 @@ def _remove_gene_layers(viewer):
 
 
 def _add_gene_layer(viewer, gene, df, placement, canvas, on_cell=None):
-    """Replace the gene layer with one ring per cell of `gene` on the well canvas.
+    """Replace the gene layer with one cross per cell of `gene` on the well canvas.
     Returns (coords (N,2), sorted tile list). Empty `df` → no layer, empty result."""
     _remove_gene_layers(viewer)
     coords, feats, dropped = canvas_points(df, placement, canvas)
@@ -1201,7 +1201,7 @@ def _add_gene_layer(viewer, gene, df, placement, canvas, on_cell=None):
             coords,
             name=f"{_GENE_LAYER_PREFIX}{str(gene).strip().upper()}",
             features=feats,
-            symbol="ring",
+            symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
             size=_POINT_SIZE * 6,   # ponytail: fixed ring; the slider adjusts
