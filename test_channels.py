@@ -154,3 +154,11 @@ def test_overlay_cap_default_is_the_measured_eight():
     # #34: 8 channels measured at ~1.2 s/layer add and a 60 ms frame in the image; env overrides.
     import os
     assert sv.CAP == 8 or "PHE_OVERLAY_CAP" in os.environ
+
+
+def test_picking_a_channel_turns_the_overlay_on_and_reports_it():
+    # #46: a selection used to be silently remembered until the checkbox was ticked.
+    import inspect
+    sel = inspect.getsource(sv.FieldNavigator._on_channel_select)
+    assert "self._show_channels.value = True" in sel and "return" in sel
+    assert "Overlay: " in inspect.getsource(sv.FieldNavigator._rebuild_overlay)
