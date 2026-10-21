@@ -814,30 +814,171 @@ def _canvas_for(well_image_url):
     return canvas
 
 
-def load_well_points(parquet_path, placement_path, canvas, limit=None, seed=0):
-    """All PHE matched cells of the well on the well canvas, sampled to `limit`.
+def _canvas_key(canvas):
+    """Hashable identity of a positions canvas (lru_cache key)."""
+    return (tuple(float(v) for v in canvas["origin_um"]), float(canvas["um_per_px"]))
 
-    Returns (coords, features, total_in_table). Column-projected pyarrow read of
-    the whole merge table (6 columns), then a random sample: the full table
-    (~600k cells) as napari Points costs ~1 s per frame on the xpra box (#31). Tolerant like
-    load_field_matches: unreadable inputs → empty result + print.
-    """
+
+def _gene_rgba(genes):
+    """(N,4) float32 colours for per-cell gene labels: the palette cycled in order
+    of first appearance (what napari's face_color_cycle does), computed once so
+    the matches layer can use *direct* colours — a categorical remap of 150k
+    points costs ~5 s per swap, direct RGBA ~0.05 s (#36)."""
+    import pandas as pd
+    from napari.utils.colormaps.standardize_color import transform_color
+    codes = pd.factorize(pd.Series(np.asarray(genes, dtype=object)))[0]
+    pal = transform_color(_PALETTE).astype(np.float32)
+    return pal[codes % len(pal)]
+
+
+@functools.lru_cache(maxsize=1)
+def _well_points_full(parquet_path, placement_path, canvas_key):
+    """Every matched cell of the well on the canvas, once per process:
+    (coords (N,2), features {name: ndarray}, rgba (N,4)). Cells on tiles missing
+    from the placement are dropped (printed). Raises on unreadable inputs."""
+    df = _well_table(str(parquet_path))
+    placement = _placement_for(str(placement_path))
+    canvas = {"origin_um": list(canvas_key[0]), "um_per_px": canvas_key[1]}
+    coords, feats, dropped = canvas_points(df, placement, canvas)
+    if dropped:
+        print(f"whole well: {dropped} cells on tiles missing from the placement were skipped")
+    feats = {k: np.asarray(v) for k, v in feats.items()}
+    return coords, feats, _gene_rgba(feats["gene"]) if len(coords) else np.empty((0, 4), np.float32)
+
+
+def sample_indices(n, limit, seed=0):
+    """Deterministic sample of `limit` indices out of `n` (all of them if n <= limit)."""
+    if n <= limit:
+        return np.arange(n)
+    return np.sort(np.random.default_rng(seed).choice(n, int(limit), replace=False))
+
+
+def load_well_points(parquet_path, placement_path, canvas, limit=None, seed=0):
+    """A deterministic sample (<= `limit`, default WELL_POINTS_MAX) of the well's
+    matched cells on the canvas: (coords, features, total). The full set is
+    cached (`_well_points_full`); drawing all ~600k as one Points layer costs
+    ~1 s per frame on the xpra box (#31). Tolerant: unreadable inputs → empty."""
     limit = WELL_POINTS_MAX if limit is None else int(limit)
     empty = (np.empty((0, 2), dtype=float),
              {"cell_barcode_0": [], "gene": [], "distance": [], "tile": [], "i_0": [], "j_0": []}, 0)
     try:
-        df = _well_table(str(parquet_path))
-        placement = _placement_for(str(placement_path))
+        coords, feats, _ = _well_points_full(str(parquet_path), str(placement_path), _canvas_key(canvas))
     except Exception as e:
         print(f"whole well: cannot load points ({e})")
         return empty
-    total = len(df)
-    if total > limit:
-        df = df.sample(limit, random_state=seed)
-    coords, features, dropped = canvas_points(df, placement, canvas)
-    if dropped:
-        print(f"whole well: {dropped} cells on tiles missing from the placement were skipped")
-    return coords, features, total
+    idx = sample_indices(len(coords), limit, seed)
+    total = len(_well_table(str(parquet_path)))   # cached; counts unplaceable cells too
+    return coords[idx], {k: v[idx] for k, v in feats.items()}, total
+
+
+def viewport_rows(coords, center, zoom, canvas_hw, pad=0.0):
+    """Boolean mask of canvas `coords` inside the camera viewport (optionally padded
+    by `pad` viewports on each side). `center` is (…, y, x) in canvas px, `zoom` is
+    screen px per canvas px, `canvas_hw` the canvas size in screen px."""
+    h, w = canvas_hw
+    cy, cx = float(center[-2]), float(center[-1])
+    hh, hw = (h / (2.0 * zoom)) * (1 + 2 * pad), (w / (2.0 * zoom)) * (1 + 2 * pad)
+    return ((coords[:, 0] >= cy - hh) & (coords[:, 0] <= cy + hh) &
+            (coords[:, 1] >= cx - hw) & (coords[:, 1] <= cx + hw))
+
+
+class _ViewportPoints:
+    """#36: keep the matches layer under `budget` vertices per frame while making
+    every cell reachable. Zoomed out → the deterministic sample. Zoomed in far
+    enough that the (padded) viewport holds <= budget cells → ALL of them, swapped
+    into the same layer (data + direct colours + features, ~0.1–0.4 s). Camera
+    moves are debounced; a pan that stays inside the padded rectangle costs
+    nothing. `live` is the features dict the hover/click closures read — it is
+    updated in place. ponytail: one layer + data swaps, not a second layer (each
+    napari layer is another Qt controls widget on the xpra box)."""
+    PAD = 0.5          # half a viewport of slack on each side before a re-swap
+    DEBOUNCE_MS = 200
+
+    def __init__(self, viewer, layer, live, coords, feats, rgba, sample_idx, budget,
+                 on_status=print, canvas_size=None, timer=None, total=None):
+        self.viewer, self.layer, self.live = viewer, layer, live
+        self.total = len(coords) if total is None else int(total)
+        self.coords, self.feats, self.rgba = coords, feats, rgba
+        self.sample_idx, self.budget, self.on_status = sample_idx, int(budget), on_status
+        self._canvas_size, self._timer = canvas_size, timer
+        self.mode, self._rect = "sample", None
+        self._connected = []
+        try:
+            for ev in (viewer.camera.events.zoom, viewer.camera.events.center):
+                ev.connect(self._schedule)
+                self._connected.append(ev)
+        except Exception as e:
+            print(f"viewport points: camera events unavailable ({e}); sample only")
+
+    # ── plumbing ────────────────────────────────────────────────────────────────
+    def _schedule(self, *_):
+        if self._timer is None:
+            try:
+                from qtpy.QtCore import QTimer
+                self._timer = QTimer()
+                self._timer.setSingleShot(True)
+                self._timer.setInterval(self.DEBOUNCE_MS)
+                self._timer.timeout.connect(self.refresh)
+            except Exception as e:
+                print(f"viewport points: no timer ({e})")
+                return
+        self._timer.start()
+
+    def canvas_hw(self):
+        if self._canvas_size is not None:
+            return self._canvas_size
+        try:
+            h, w = self.viewer.window._qt_viewer.canvas.size   # (h, w) screen px
+            return (float(h), float(w))
+        except Exception:
+            return (1000.0, 1000.0)
+
+    def disconnect(self):
+        for ev in self._connected:
+            with contextlib.suppress(Exception):
+                ev.disconnect(self._schedule)
+        self._connected = []
+
+    # ── the swap ────────────────────────────────────────────────────────────────
+    def refresh(self):
+        if self.layer not in self.viewer.layers:     # Whole well was left; stop listening
+            self.disconnect()
+            return
+        center, zoom = self.viewer.camera.center, float(self.viewer.camera.zoom)
+        hw = self.canvas_hw()
+        view = viewport_rows(self.coords, center, zoom, hw)             # what is on screen
+        if self.mode == "viewport" and self._rect is not None:
+            r0, r1, c0, c1 = self._rect
+            h, w = hw
+            if (center[-2] - h / (2 * zoom) >= r0 and center[-2] + h / (2 * zoom) <= r1 and
+                    center[-1] - w / (2 * zoom) >= c0 and center[-1] + w / (2 * zoom) <= c1):
+                return                                                   # still inside the padded rect
+        padded = viewport_rows(self.coords, center, zoom, hw, pad=self.PAD)
+        if int(padded.sum()) <= self.budget:
+            idx = np.flatnonzero(padded)
+            h, w = hw
+            hh, hwid = (h / (2 * zoom)) * (1 + 2 * self.PAD), (w / (2 * zoom)) * (1 + 2 * self.PAD)
+            self._rect = (center[-2] - hh, center[-2] + hh, center[-1] - hwid, center[-1] + hwid)
+            self._apply(idx, "viewport", int(view.sum()))
+        elif self.mode != "sample":
+            self._rect = None
+            self._apply(self.sample_idx, "sample", int(view.sum()))
+
+    def _apply(self, idx, mode, n_in_view):
+        feats = {k: v[idx] for k, v in self.feats.items()}
+        self.layer.data = self.coords[idx]
+        self.layer.face_color = self.rgba[idx]
+        self.layer.features = feats
+        self.live.clear()
+        self.live.update(feats)
+        self.mode = mode
+        total = self.total
+        if mode == "viewport":
+            self.on_status(f"Whole well: every cell in view ({n_in_view:,} on screen, "
+                           f"{len(idx):,} loaded) of {total:,} matched")
+        else:
+            self.on_status(f"Whole well: {len(idx):,} of {total:,} matched cells shown "
+                           f"(sample; zoom in for every cell)")
 
 
 def gene_matches(df, gene):
@@ -1015,11 +1156,13 @@ def _well_hover_status(features, index) -> str:
             f"  d={float(features['distance'][i]):.2f}px")
 
 
-def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet, on_cell=None):
+def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet, on_cell=None,
+                     on_status=None):
     """Replace the current layers with the whole-well view: ONE multiscale image
-    layer of the positions-rendered mosaic plus ONE points layer of (sampled)
-    matched cells with gene colouring and a hover status. Returns
-    (layer names, status text). If there is no well image, changes nothing."""
+    layer of the positions-rendered mosaic plus ONE points layer of matched cells
+    (a sample when zoomed out, every cell in view once zoomed in — #36) with gene
+    colouring, hover status and click-to-jump. Returns (layer names, status text).
+    If there is no well image, changes nothing."""
     opened = _open_well_image(well_image_url)
     if opened is None:
         return [], "Whole well: no well image for this well"
@@ -1037,23 +1180,37 @@ def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet, o
             contrast_limits=_contrast_limits(pyramids[-1]),
         )
         names.append("PHE well")
-        coords, feats, total = load_well_points(merge_parquet, placement_parquet, canvas)
-        if len(coords):
+        try:
+            coords_all, feats_all, rgba_all = _well_points_full(
+                str(merge_parquet), str(placement_parquet), _canvas_key(canvas))
+        except Exception as e:
+            print(f"whole well: cannot load points ({e})")
+            coords_all, feats_all, rgba_all = np.empty((0, 2)), {}, np.empty((0, 4), np.float32)
+        total = len(coords_all)
+        with contextlib.suppress(Exception):
+            total = len(_well_table(str(merge_parquet)))   # table rows, as the status always counted
+        idx = sample_indices(len(coords_all), WELL_POINTS_MAX)
+        if len(coords_all):
+            live = {k: v[idx] for k, v in feats_all.items()}   # hover/click read this; swaps update it
             layer = viewer.add_points(
-                coords,
+                coords_all[idx],
                 name="PHE well matches",
-                features=feats,
-                face_color="gene",
-                face_color_cycle=_PALETTE,
+                features=live,
+                face_color=rgba_all[idx],       # direct colours: cheap to swap (#36)
                 size=_POINT_SIZE * 3,   # ~one cell at 0.325 µm/px; slider adjusts
                 visible=True,
             )
             names.append("PHE well matches")
-            _attach_well_points_behaviour(viewer, layer, feats, on_cell)
+            _attach_well_points_behaviour(viewer, layer, live, on_cell)
+            vp = _ViewportPoints(viewer, layer, live, coords_all, feats_all, rgba_all, idx,
+                                 WELL_POINTS_MAX, on_status=on_status or print, total=total)
+            with contextlib.suppress(Exception):
+                layer.metadata["viewport"] = vp   # keeps it alive; handy for debugging
     viewer.reset_view()
     shape = tuple(int(v) for v in pyramids[0].shape[-2:])
     status = (f"Whole well: {len(pyramids)} levels {shape}, "
-              f"{len(coords):,} of {total:,} matched cells shown")
+              f"{len(idx):,} of {total:,} matched cells shown"
+              + (" (sample; zoom in for every cell)" if len(coords_all) > len(idx) else ""))
     print(status)
     return names, status
 
@@ -1286,6 +1443,9 @@ class FieldNavigator(Container):
         except (TypeError, ValueError):
             return 0
 
+    def _set_status(self, text):
+        self._status.value = str(text)
+
     def _update_status(self):
         f = self._fields[self._idx]
         n = self._phe_match_count(f)
@@ -1363,7 +1523,8 @@ class FieldNavigator(Container):
         if value:
             names, status = _show_whole_well(self._viewer, WELL_IMAGE_ZARR,
                                              MERGE_PARQUET, PLACEMENT_PARQUET,
-                                             on_cell=self.jump_to_cell)
+                                             on_cell=self.jump_to_cell,
+                                             on_status=self._set_status)
             self._status.value = status
             if not names:
                 self._set_well_checkbox_quietly(False)   # no store: stay in field mode
