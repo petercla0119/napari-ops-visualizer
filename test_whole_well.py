@@ -386,7 +386,7 @@ def test_viewport_points_swap_in_every_cell_in_view_and_back_to_the_sample():
     vp.refresh()
     assert vp.mode == "viewport" and len(layer.data) == 3
     assert sorted(live["tile"].tolist()) == [4, 5, 6] and layer.face_color[0, 0] == 4.0
-    assert "every cell in view" in status[-1] and "1 on screen" in status[-1]
+    assert "every cell in view" in status[-1] and "3 loaded" in status[-1]
     # small pan inside the padded rect → nothing happens
     viewer.camera.center = (0.0, 500.0, 530.0); n_status = len(status)
     vp.refresh()

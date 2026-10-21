@@ -973,9 +973,9 @@ class _ViewportPoints:
         self.live.update(feats)
         self.mode = mode
         total = self.total
-        if mode == "viewport":
-            self.on_status(f"Whole well: every cell in view ({n_in_view:,} on screen, "
-                           f"{len(idx):,} loaded) of {total:,} matched")
+        if mode == "viewport":   # ponytail: no on-screen count — it goes stale between swaps
+            self.on_status(f"Whole well: every cell in view ({len(idx):,} loaded around it) "
+                           f"of {total:,} matched")
         else:
             self.on_status(f"Whole well: {len(idx):,} of {total:,} matched cells shown "
                            f"(sample; zoom in for every cell)")
