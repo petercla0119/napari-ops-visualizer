@@ -426,6 +426,37 @@ def _phe_match_counts(parquet_path) -> dict:
         return {}
 
 
+def matched_sbs_site(parquet_path, field_id):
+    """SBS site whose cells matched phenotype tile `field_id`, or None.
+
+    PHE tiles and SBS sites are different grids (different magnification), so
+    PHE tile N is not SBS site N (#20); the merge parquet says which site each
+    PHE cell matched. A tile near a site boundary can match several sites —
+    returns the one with the most matched cells. None on no match / unreadable.
+    """
+    try:
+        sites = ds.dataset(str(parquet_path)).to_table(
+            filter=(ds.field("tile") == int(field_id)), columns=["site"],
+        ).to_pandas()["site"]
+    except Exception as e:
+        print(f"matched site: cannot resolve PHE tile {field_id!r}: {e}")
+        return None
+    if sites.empty:
+        return None
+    counts = sites.value_counts()
+    return int(counts[counts == counts.max()].index.min())
+
+
+def _sbs_field_for(field: str) -> str:
+    """SBS field to show with phenotype `field`: its matched site, else the
+    PHE index (the pre-#20 behaviour) so an unmatched tile still shows something."""
+    site = matched_sbs_site(MERGE_PARQUET, field)
+    if site is None:
+        print(f"SBS: no matched site for PHE tile {field}; falling back to SBS index {field}")
+        return field
+    return str(site)
+
+
 def load_field_matches(parquet_path, field_id, modality):
     """Matched cells for one field, one modality.
 
@@ -878,7 +909,7 @@ def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
         if containers is not None and c is not None:
             containers["PHE"] = c
         if show_sbs:
-            c = _load_modality(viewer, sbs_well, field, "SBS",
+            c = _load_modality(viewer, sbs_well, _sbs_field_for(field), "SBS",
                                visible=True, with_labels=show_masks)
             if containers is not None and c is not None:
                 containers["SBS"] = c
@@ -1049,7 +1080,7 @@ class FieldNavigator(Container):
         has_sbs = any(ly.name.startswith("SBS ") for ly in self._viewer.layers)
         if value and not has_sbs:
             with _quiet_selection(self._viewer):
-                c = _load_modality(self._viewer, self._sbs, self._fields[self._idx],
+                c = _load_modality(self._viewer, self._sbs, _sbs_field_for(self._fields[self._idx]),
                                    "SBS", visible=True, with_labels=self._show_masks.value)
             if c is not None:
                 self._containers["SBS"] = c
@@ -1069,7 +1100,9 @@ class FieldNavigator(Container):
         if value and not label_layers:
             with _quiet_selection(self._viewer):
                 for tag, container in self._containers.items():
-                    _add_labels(self._viewer, container, self._fields[self._idx],
+                    field = self._fields[self._idx]
+                    _add_labels(self._viewer, container,
+                                _sbs_field_for(field) if tag == "SBS" else field,
                                 tag, visible=True)
             self._attach_cell_identity()
         else:
