@@ -187,7 +187,7 @@ def test_show_whole_well_builds_one_image_and_one_points_layer(monkeypatch):
     viewer.layers.append(_FakeLayer("PHE [22]"))  # a field view to be replaced
     container = _FakeContainer([da.zeros((1, 400, 300)), da.zeros((1, 200, 150))])
     monkeypatch.setattr(sv, "_open_well_image", lambda url: (container, CANVAS))
-    monkeypatch.setattr(sv, "load_well_points", lambda *a, **k: (np.array([[1.0, 2.0], [3.0, 4.0]]), {"gene": ["A", "B"], "cell_barcode_0": ["x", "y"], "distance": [0.1, 0.2]}, 593334))
+    monkeypatch.setattr(sv, "_well_points_full", lambda *a, **k: (np.array([[1.0, 2.0], [3.0, 4.0]]), {"gene": np.array(["A", "B"]), "cell_barcode_0": np.array(["x", "y"]), "distance": np.array([0.1, 0.2])}, np.ones((2, 4), np.float32)))
     monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
 
     names, status = sv._show_whole_well(viewer, "gs://x/phenotype_well.zarr", "m.parquet", "p.parquet")
@@ -195,7 +195,7 @@ def test_show_whole_well_builds_one_image_and_one_points_layer(monkeypatch):
     assert [ly.name for ly in viewer.layers] == ["PHE well", "PHE well matches"]
     assert viewer.layers[0].multiscale is True
     assert names == ["PHE well", "PHE well matches"]
-    assert "2 levels" in status and "2 of 593,334" in status and "(400, 300)" in status
+    assert "2 levels" in status and "2 of 2 matched" in status and "(400, 300)" in status
     assert viewer.resets == 1
     assert len(viewer.layers[1].mouse_move_callbacks) == 1  # hover attached
 
@@ -306,7 +306,7 @@ def test_well_layers_get_a_click_callback_only_when_on_cell_given(monkeypatch):
     viewer = _FakeViewer()
     container = _FakeContainer([da.zeros((1, 400, 300)), da.zeros((1, 200, 150))])
     monkeypatch.setattr(sv, "_open_well_image", lambda url: (container, CANVAS))
-    monkeypatch.setattr(sv, "load_well_points", lambda *a, **k: (np.array([[1.0, 2.0]]), {"gene": ["A"], "cell_barcode_0": ["x"], "distance": [0.1], "tile": [5], "i_0": [1.0], "j_0": [2.0]}, 1))
+    monkeypatch.setattr(sv, "_well_points_full", lambda *a, **k: (np.array([[1.0, 2.0]]), {"gene": np.array(["A"]), "cell_barcode_0": np.array(["x"]), "distance": np.array([0.1]), "tile": np.array([5]), "i_0": np.array([1.0]), "j_0": np.array([2.0])}, np.ones((1, 4), np.float32)))
     monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
     sv._show_whole_well(viewer, "gs://x/phenotype_well.zarr", "m.parquet", "p.parquet")
     assert viewer.layers[1].mouse_drag_callbacks == []
@@ -321,3 +321,96 @@ def test_navigator_jump_to_cell_is_wired():
     body = inspect.getsource(sv.FieldNavigator.jump_to_cell)
     assert "_set_well_checkbox_quietly(False)" in body and "_leave_well_mode(tile)" in body
     assert "camera.center" in body
+
+
+
+# ── viewport-limited points (#36) ───────────────────────────────────────────────
+class _Cam:
+    def __init__(self):
+        self.center, self.zoom = (0.0, 500.0, 500.0), 0.01
+        self.events = type("E", (), {"zoom": _Events(), "center": _Events()})()
+
+
+class _SwapLayer:
+    def __init__(self, n):
+        self.data = np.zeros((n, 2)); self.face_color = np.zeros((n, 4)); self.features = {}
+        self.metadata = {}
+
+
+class _Timer:
+    def __init__(self, vp=None):
+        self.started = 0
+    def start(self):
+        self.started += 1
+
+
+def test_viewport_rows_and_padding():
+    coords = np.array([[500.0, 500.0], [560.0, 500.0], [700.0, 500.0]])
+    # canvas 100x100 screen px at zoom 1 → ±50 canvas px around (500, 500)
+    assert list(sv.viewport_rows(coords, (0, 500.0, 500.0), 1.0, (100, 100))) == [True, False, False]
+    assert list(sv.viewport_rows(coords, (0, 500.0, 500.0), 1.0, (100, 100), pad=0.5)) == [True, True, False]
+    assert list(sv.viewport_rows(coords, (0, 500.0, 500.0), 0.25, (100, 100))) == [True, True, True]
+
+
+def test_gene_rgba_cycles_palette_by_first_appearance():
+    rgba = sv._gene_rgba(["b", "a", "b", "c"])
+    assert rgba.shape == (4, 4) and np.allclose(rgba[0], rgba[2]) and not np.allclose(rgba[0], rgba[1])
+    assert np.allclose(sv._gene_rgba(["x"] * 9)[0], sv._gene_rgba(["x"] * 9)[8])
+
+
+def test_sample_indices_are_deterministic_and_capped():
+    a, b = sv.sample_indices(1000, 100), sv.sample_indices(1000, 100)
+    assert len(a) == 100 and np.array_equal(a, b) and np.array_equal(sv.sample_indices(50, 100), np.arange(50))
+
+
+def _vp(budget=4, n=10):
+    viewer = _FakeViewer(); viewer.camera = _Cam()
+    layer = _SwapLayer(3); viewer.layers.append(layer)
+    coords = np.column_stack([np.linspace(0, 900, n), np.full(n, 500.0)])      # cells along one row
+    feats = {"gene": np.array([f"g{i}" for i in range(n)]), "tile": np.arange(n)}
+    rgba = np.tile(np.arange(n, dtype=np.float32)[:, None], (1, 4))
+    live = {"gene": feats["gene"][:3], "tile": feats["tile"][:3]}
+    status = []
+    vp = sv._ViewportPoints(viewer, layer, live, coords, feats, rgba, np.arange(3), budget,
+                            on_status=status.append, canvas_size=(100.0, 100.0), timer=_Timer())
+    return viewer, layer, live, vp, status
+
+
+def test_viewport_points_swap_in_every_cell_in_view_and_back_to_the_sample():
+    viewer, layer, live, vp, status = _vp(budget=4)
+    # zoomed out: whole row (10 cells) in view > budget → stays the sample, no swap
+    vp.refresh()
+    assert vp.mode == "sample" and len(layer.data) == 3 and status == []
+    # zoom in on (500, 500): canvas 100 px at zoom 1 → ±50 px; padded ±100 px → cells at 400,500,600
+    viewer.camera.zoom = 1.0
+    vp.refresh()
+    assert vp.mode == "viewport" and len(layer.data) == 3
+    assert sorted(live["tile"].tolist()) == [4, 5, 6] and layer.face_color[0, 0] == 4.0
+    assert "every cell in view" in status[-1] and "3 loaded" in status[-1]
+    # small pan inside the padded rect → nothing happens
+    viewer.camera.center = (0.0, 500.0, 530.0); n_status = len(status)
+    vp.refresh()
+    assert len(status) == n_status
+    # pan out of it → re-swap around the new centre
+    viewer.camera.center = (0.0, 800.0, 500.0)   # cells run along rows
+    vp.refresh()
+    assert sorted(live["tile"].tolist()) == [7, 8, 9]
+    # zoom back out → sample again, once
+    viewer.camera.zoom = 0.01
+    vp.refresh(); vp.refresh()
+    assert vp.mode == "sample" and len(layer.data) == 3 and status[-1].startswith("Whole well: 3 of 10")
+    assert sum(s.startswith("Whole well: 3 of 10") for s in status) == 1
+
+
+def test_viewport_points_stop_when_the_layer_is_gone():
+    viewer, layer, live, vp, status = _vp()
+    viewer.layers.clear()
+    viewer.camera.zoom = 1.0
+    vp.refresh()
+    assert vp.mode == "sample" and vp._connected == [] and status == []
+
+
+def test_camera_moves_are_debounced_through_the_timer():
+    viewer, layer, live, vp, status = _vp()
+    vp._schedule(); vp._schedule()
+    assert vp._timer.started == 2 and status == []   # nothing applied until the timer fires
