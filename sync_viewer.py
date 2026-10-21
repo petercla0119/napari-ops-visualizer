@@ -910,6 +910,67 @@ _GENE_CANVAS_SIZE_LIMITS = (8, 10000)
 _CELL_ZOOM = 1.5
 
 
+def gene_hits(table, gene, placement=None, canvas=None):
+    """Deterministic hit list for a gene query (#33): one row per matched cell,
+    sorted by (tile, i_0, j_0) so stepping never bounces between tiles. Columns
+    tile, i_0, j_0 (tile pixels) and row, col (well canvas; NaN when no placement
+    or canvas is available — tile mode still works without a well image).
+    Returns (hits DataFrame, sorted merge rows) — the rows feed the well ring layer."""
+    import pandas as pd
+    sub = gene_matches(table, gene).sort_values(["tile", "i_0", "j_0"]).reset_index(drop=True)
+    hits = pd.DataFrame({"tile": sub["tile"].astype(int), "i_0": sub["i_0"].astype(float),
+                         "j_0": sub["j_0"].astype(float)})
+    hits["row"] = np.nan
+    hits["col"] = np.nan
+    if placement is not None and canvas is not None and len(sub):
+        coords, feats, dropped = canvas_points(sub, placement, canvas)
+        if dropped:   # cells on tiles missing from the placement: no canvas position
+            key = pd.DataFrame({"tile": feats["tile"], "i_0": feats["i_0"], "j_0": feats["j_0"],
+                                "row": coords[:, 0], "col": coords[:, 1]})
+            hits = hits.drop(columns=["row", "col"]).merge(key, on=["tile", "i_0", "j_0"], how="left")
+        else:         # canvas_points keeps the sorted order → columns line up
+            hits["row"], hits["col"] = coords[:, 0], coords[:, 1]
+    return hits, sub
+
+
+def hit_target(hits, idx, in_well_mode, current_field):
+    """Where "Next hit" should put the camera for hit `idx` (#33). Returns
+    ("well", row, col) in Whole-well mode, ("same", i, j) when the hit is in the
+    loaded tile, ("jump", tile, i, j) when another tile must be loaded first, or
+    None when the hit has no canvas position in Whole-well mode."""
+    h = hits.iloc[int(idx)]
+    if in_well_mode:
+        if np.isnan(h["row"]):
+            return None
+        return ("well", float(h["row"]), float(h["col"]))
+    tile = str(int(h["tile"]))
+    if tile == str(current_field):
+        return ("same", float(h["i_0"]), float(h["j_0"]))
+    return ("jump", tile, float(h["i_0"]), float(h["j_0"]))
+
+
+def _add_tile_gene_layer(viewer, gene, hits, field):
+    """Tile mode (#33): ring the hits of `gene` that sit in `field` at their tile
+    pixels; replaces any previous gene layer. Returns the number ringed."""
+    _remove_gene_layers(viewer)
+    try:
+        sub = hits[hits["tile"] == int(field)]
+    except (TypeError, ValueError):
+        return 0
+    if not len(sub):
+        return 0
+    with _quiet_selection(viewer):
+        viewer.add_points(
+            sub[["i_0", "j_0"]].to_numpy(dtype=float),
+            name=f"{_GENE_LAYER_PREFIX}{str(gene).strip().upper()} [{field}]",
+            symbol="ring",
+            face_color="yellow",
+            border_color="yellow",
+            size=_POINT_SIZE * 4,   # ponytail: fixed ring around one cell; slider adjusts
+        )
+    return int(len(sub))
+
+
 def _remove_gene_layers(viewer):
     for ly in list(viewer.layers):
         if str(getattr(ly, "name", "")).startswith(_GENE_LAYER_PREFIX):
@@ -1187,8 +1248,9 @@ class FieldNavigator(Container):
         self._gene = LineEdit(label="Gene")
         self._find = PushButton(text="Find gene")
         self._next_hit = PushButton(text="Next hit ▶", enabled=False)
-        self._hits = np.empty((0, 2), dtype=float)
-        self._hit_tiles: list[int] = []
+        self._gene_hits = None        # gene_hits() frame, sorted; None = no query (#33)
+        self._gene_rows = None        # the matching merge rows (well ring layer input)
+        self._gene_name = ""
         self._hit = -1
 
         self._prev.clicked.connect(self._go_prev)
@@ -1279,33 +1341,55 @@ class FieldNavigator(Container):
             for ly in label_layers:
                 ly.visible = value
 
+    @property
+    def _per_field(self):
+        return (self._jump, self._prev, self._next, self._load, self._show_sbs,
+                self._show_masks, self._channels, self._show_channels)
+
+    def _set_well_checkbox_quietly(self, value):
+        """Flip the Whole well box without firing _toggle_well."""
+        with contextlib.suppress(Exception):
+            self._show_well.changed.disconnect(self._toggle_well)
+        self._show_well.value = value
+        with contextlib.suppress(Exception):
+            self._show_well.changed.connect(self._toggle_well)
+
     def _toggle_well(self, value):
         """Whole-well view on/off. On: one multiscale mosaic layer + sampled matched
-        cells, per-field widgets disabled. Off: widgets back, current field reloaded."""
-        per_field = (self._jump, self._prev, self._next, self._load, self._show_sbs,
-                     self._show_masks, self._channels, self._show_channels)
+        cells, per-field widgets disabled. Off: widgets back, a field reloaded. A
+        gene query survives the switch in both directions (#33): the rings are
+        redrawn in the new mode's coordinates and the current hit stays in view."""
+        per_field = self._per_field
         if value:
             names, status = _show_whole_well(self._viewer, WELL_IMAGE_ZARR,
                                              MERGE_PARQUET, PLACEMENT_PARQUET,
                                              on_cell=self.jump_to_cell)
             self._status.value = status
             if not names:
-                # no store for this well: stay in field mode, untick quietly
-                with contextlib.suppress(Exception):
-                    self._show_well.changed.disconnect(self._toggle_well)
-                self._show_well.value = False
-                with contextlib.suppress(Exception):
-                    self._show_well.changed.connect(self._toggle_well)
+                self._set_well_checkbox_quietly(False)   # no store: stay in field mode
                 return
             self._well_names = names
             for w in per_field:
                 w.enabled = False
+            self._draw_gene_rings()
+            if self._hit >= 0:
+                self._show_hit()
         else:
-            for w in per_field:
-                w.enabled = True
-            self._well_names = []
-            self._clear_hits()
-            self._go_load()   # clears layers, gene layer included
+            self._leave_well_mode()
+            if self._hit >= 0:
+                self._show_hit()
+
+    def _leave_well_mode(self, field=None):
+        """Back to tile mode: widgets on, then load `field` — default the current
+        hit's tile when a gene query is active, else the field in the Go-to box."""
+        for w in self._per_field:
+            w.enabled = True
+        self._well_names = []
+        if field is None and self._hit >= 0 and self._gene_hits is not None:
+            field = str(int(self._gene_hits.iloc[self._hit]["tile"]))
+        if field is not None and field in self._fields:
+            self._jump.value = field
+        self._go_load()   # clears layers; redraws the tile rings for the loaded field
 
     def jump_to_cell(self, tile, i, j):
         """Click-to-jump: leave Whole-well mode for the cell's tile and centre on
@@ -1314,24 +1398,27 @@ class FieldNavigator(Container):
         if tile not in self._fields:
             self._status.value = f"tile {tile} is not in this well's field list"
             return
-        self._jump.value = tile
         if self._show_well.value:
-            self._show_well.value = False      # fires _toggle_well(False) → _go_load()
+            self._set_well_checkbox_quietly(False)
+            self._leave_well_mode(tile)
         else:
+            self._jump.value = tile
             self._go_load()
         self._viewer.camera.center = (0, float(i), float(j))   # (c, y, x) field image
         self._viewer.camera.zoom = _CELL_ZOOM
         self._status.value = f"Field: {tile}  ({self._idx + 1}/{len(self._fields)})  cell at ({i:.0f}, {j:.0f})"
 
-    # ── gene query (#6) ────────────────────────────────────────────────────────
+    # ── gene query (#6, both modes #33) ───────────────────────────────────────
     def _clear_hits(self):
-        self._hits = np.empty((0, 2), dtype=float)
-        self._hit_tiles = []
+        self._gene_hits = self._gene_rows = None
+        self._gene_name = ""
         self._hit = -1
         self._next_hit.enabled = False
 
     def _find_gene(self):
-        """Ring every matched cell of the typed gene on the well mosaic + count."""
+        """Query a gene in whichever mode is on: Whole-well rings every matched
+        cell on the mosaic; tile mode rings the cells in the loaded tile and Next
+        hit walks the well tile by tile. The query survives mode switches."""
         gene = str(self._gene.value).strip()
         try:
             if not gene:
@@ -1339,37 +1426,79 @@ class FieldNavigator(Container):
                 self._clear_hits()
                 self._status.value = "Gene query cleared"
                 return
-            if not self._show_well.value:
-                self._show_well.value = True       # fires _toggle_well
-                if not self._show_well.value:      # no well image: it unticked itself
-                    return
             table = _well_table(MERGE_PARQUET)
             self._install_gene_completer(table)
-            sub = gene_matches(table, gene)
-            coords, tiles = _add_gene_layer(self._viewer, gene, sub,
-                                            _placement_for(PLACEMENT_PARQUET),
-                                            _canvas_for(WELL_IMAGE_ZARR),
-                                            on_cell=self.jump_to_cell)
-            self._hits, self._hit_tiles, self._hit = coords, tiles, -1
-            self._next_hit.enabled = len(coords) > 0
-            self._status.value = (f"{len(sub):,} cells for {gene.upper()} in well {WELL}"
-                                  f" across {len(tiles)} tiles")
+            try:   # canvas positions need the well image + placement; optional in tile mode
+                placement, canvas = _placement_for(PLACEMENT_PARQUET), _canvas_for(WELL_IMAGE_ZARR)
+            except Exception as e:
+                print(f"gene query: no well canvas ({e}); tile-mode hits only")
+                placement = canvas = None
+            hits, rows = gene_hits(table, gene, placement, canvas)
+            self._gene_hits, self._gene_rows = hits, rows
+            self._gene_name, self._hit = gene.upper(), -1
+            self._next_hit.enabled = len(hits) > 0
+            self._draw_gene_rings()
+            n_tiles = int(hits["tile"].nunique()) if len(hits) else 0
+            here = ""
+            if not self._show_well.value and len(hits):
+                n_here = int((hits["tile"] == int(self._fields[self._idx])).sum())
+                here = f"; {n_here} in this tile — Next hit walks the rest"
+            self._status.value = (f"{len(rows):,} cells for {self._gene_name} in well {WELL}"
+                                  f" across {n_tiles} tiles{here}")
             print(self._status.value)
         except Exception as e:
             self._status.value = f"gene query failed: {e}"
             print(self._status.value)
 
+    def _draw_gene_rings(self):
+        """Redraw the active query's rings for the current mode (no-op without one)."""
+        if self._gene_hits is None:
+            return
+        try:
+            if self._show_well.value:
+                _add_gene_layer(self._viewer, self._gene_name, self._gene_rows,
+                                _placement_for(PLACEMENT_PARQUET), _canvas_for(WELL_IMAGE_ZARR),
+                                on_cell=self.jump_to_cell)
+            else:
+                _add_tile_gene_layer(self._viewer, self._gene_name, self._gene_hits,
+                                     self._fields[self._idx])
+        except Exception as e:
+            print(f"gene rings not drawn: {e}")
+
     def _go_next_hit(self):
-        """Centre the camera on the next hit of the current gene query."""
-        n = len(self._hits)
+        """Step to the next hit of the current query, in either mode."""
+        n = 0 if self._gene_hits is None else len(self._gene_hits)
         if not n:
             return
         self._hit = (self._hit + 1) % n
-        row, col = (float(v) for v in self._hits[self._hit])
-        self._viewer.camera.center = (0, row, col)   # CYX mosaic → 3 dims, 2D view uses y/x
-        self._viewer.camera.zoom = _HIT_ZOOM
-        self._status.value = (f"hit {self._hit + 1}/{n}  ({str(self._gene.value).strip().upper()})"
-                              f"  canvas ({row:.0f}, {col:.0f})")
+        self._show_hit()
+
+    def _show_hit(self):
+        """Bring the current hit into view: camera on the mosaic in Whole-well
+        mode; in tile mode load its tile if needed, then centre on the cell."""
+        hits = self._gene_hits
+        if hits is None or not (0 <= self._hit < len(hits)):
+            return
+        n = len(hits)
+        target = hit_target(hits, self._hit, self._show_well.value, self._fields[self._idx])
+        tile = int(hits.iloc[self._hit]["tile"])
+        if target is None:
+            self._status.value = (f"hit {self._hit + 1}/{n}  ({self._gene_name})  tile {tile}"
+                                  f"  — no canvas position (tile missing from the placement)")
+            return
+        if target[0] == "well":
+            self._viewer.camera.center = (0, target[1], target[2])   # CYX mosaic
+            self._viewer.camera.zoom = _HIT_ZOOM
+            where = f"canvas ({target[1]:.0f}, {target[2]:.0f})"
+        elif target[0] == "same":
+            self._viewer.camera.center = (0, target[1], target[2])
+            self._viewer.camera.zoom = _CELL_ZOOM
+            where = f"cell ({target[1]:.0f}, {target[2]:.0f})"
+        else:
+            self.jump_to_cell(target[1], target[2], target[3])
+            where = f"cell ({target[2]:.0f}, {target[3]:.0f})"
+        self._status.value = (f"hit {self._hit + 1}/{n}  ({self._gene_name})  tile {tile}  {where}"
+                              f"  — {n:,} in well {WELL}")
 
     def _install_gene_completer(self, table):
         """Once: a case-insensitive contains-match popup over the genes present in
@@ -1464,6 +1593,7 @@ class FieldNavigator(Container):
         # Layers were cleared too, so re-apply the remembered channel overlay.
         self._overlay_names = []
         self._rebuild_overlay()
+        self._draw_gene_rings()   # #33: an active gene query follows the field
 
 
 # ── main ──────────────────────────────────────────────────────────────────────

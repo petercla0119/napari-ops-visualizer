@@ -319,4 +319,5 @@ def test_navigator_jump_to_cell_is_wired():
     assert "def jump_to_cell" in src
     assert src.count("on_cell=self.jump_to_cell") == 2   # whole-well matches + gene rings
     body = inspect.getsource(sv.FieldNavigator.jump_to_cell)
-    assert "self._show_well.value = False" in body and "camera.center" in body
+    assert "_set_well_checkbox_quietly(False)" in body and "_leave_well_mode(tile)" in body
+    assert "camera.center" in body
