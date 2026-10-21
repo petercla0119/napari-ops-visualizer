@@ -52,6 +52,13 @@ the brieflow config (`PHE_CHANNEL_LABELS`). Verified on plate 4 A1 (DAPI + MAP2)
 the GCS bucket on the `napari-viewer` VM; see `run-napari-gcp.sh` for the env knobs
 (`WELL_IMAGE_ZARR`, `PLACEMENT_PARQUET`, `WELL_POINTS_MAX`).
 
+**Gene query** (issue #6): type a gene symbol in the **Gene** box and press **Find
+gene** — every phenotype cell whose SBS call is that gene is ringed in yellow on the
+well mosaic (Find switches *Whole well* on if needed), the status line gives the count
+and number of tiles, and **Next hit ▶** steps the camera through the cells. Matching is
+case-insensitive; the box autocompletes over the genes present in the well after the
+first query.
+
 Also working: synchronized SBS + phenotype field viewer with label overlay
 (verified on Cheaha and GCP), per-cell PHE→SBS identity hover, Show masks.
 
