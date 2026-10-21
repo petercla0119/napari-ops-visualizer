@@ -40,6 +40,41 @@ def test_gcs_well_empty():
     assert well.paths() == []
 
 
+def test_aligned_paths_follow_the_plate_knob():
+    # #11: one knob → both aligned zarrs, GCS and local
+    phe, sbs = sv._aligned_paths("gs://b/run/brieflow_output", "5", True)
+    assert phe == "gs://b/run/brieflow_output/phenotype/aligned_5.zarr"
+    assert sbs == "gs://b/run/brieflow_output/sbs/aligned_5.zarr"
+    phe, sbs = sv._aligned_paths("/mnt/brieflow", "4", False)
+    assert phe.endswith("/phenotype/aligned_4.zarr") and sbs.endswith("/sbs/aligned_4.zarr")
+
+
+def test_plate_env_drives_all_three_paths(monkeypatch):
+    # #11 acceptance: PLATE=5 alone → aligned_5 zarrs + plate-5 merge; overrides still win.
+    import importlib
+    for k in ("PHE_ZARR", "SBS_ZARR", "MERGE_PARQUET", "PLATE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("BRIEFLOW_OUTPUT", "gs://bkt/run/brieflow_output")
+    monkeypatch.setenv("PLATE", "5")
+    mod = importlib.reload(sv)
+    try:
+        assert mod.PHE_ZARR.endswith("/phenotype/aligned_5.zarr")
+        assert mod.SBS_ZARR.endswith("/sbs/aligned_5.zarr")
+        assert mod.MERGE_PARQUET == "gs://bkt/run/brieflow_output/merge/parquets/5/A/1/merge_final.parquet"
+        assert mod._PLATE == "5"
+        monkeypatch.setenv("PHE_ZARR", "gs://bkt/other/phenotype/aligned_7.zarr")
+        mod = importlib.reload(sv)
+        assert mod.PHE_ZARR.endswith("aligned_7.zarr")          # explicit override wins
+        assert mod.MERGE_PARQUET.endswith("/parquets/5/A/1/merge_final.parquet")  # PLATE still owns merge
+        monkeypatch.delenv("PLATE")
+        mod = importlib.reload(sv)
+        assert mod._PLATE == "7"                                 # no PLATE → derived from the zarr name
+    finally:
+        for k in ("PHE_ZARR", "SBS_ZARR", "MERGE_PARQUET", "PLATE", "BRIEFLOW_OUTPUT"):
+            monkeypatch.delenv(k, raising=False)
+        importlib.reload(sv)
+
+
 def test_plate_from_zarr():
     # plate index tracks the aligned index (aligned_4 ↔ merge/parquets/4)
     assert sv._plate_from_zarr("gs://b/phenotype/aligned_4.zarr") == "4"

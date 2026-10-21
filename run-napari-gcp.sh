@@ -19,18 +19,20 @@ VM=${VM:-napari-viewer}
 
 # Bucket path the viewer derives all modalities from (gs:// => GCS mode).
 BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT:-gs://broad-brieflow-output-us-c1/260827/brieflow_output}
-# Exact zarrs + merge parquet (run 260827, plate 4 — confirmed via gsutil ls).
-# The SBS cycle stack + gene overlay come from these; sync_viewer tolerates any
-# being absent. Plate index tracks the aligned index (aligned_4 ↔ parquets/4).
-PHE_ZARR=${PHE_ZARR:-${BRIEFLOW_OUTPUT}/phenotype/aligned_4.zarr}
-SBS_ZARR=${SBS_ZARR:-${BRIEFLOW_OUTPUT}/sbs/aligned_4.zarr}
+# One plate knob (#11): PLATE=5 ./run-napari-gcp.sh loads phenotype/aligned_5 +
+# sbs/aligned_5 + merge/parquets/5 together. Run 260827 has plates 4 and 5.
+# Explicit PHE_ZARR / SBS_ZARR / MERGE_PARQUET still override individually;
+# sync_viewer tolerates the SBS store or merge table being absent (and now warns).
+PLATE=${PLATE:-4}
+PHE_ZARR=${PHE_ZARR:-${BRIEFLOW_OUTPUT}/phenotype/aligned_${PLATE}.zarr}
+SBS_ZARR=${SBS_ZARR:-${BRIEFLOW_OUTPUT}/sbs/aligned_${PLATE}.zarr}
 WELL=${WELL:-A/1}
 # Phenotype channel names for the picker, from the brieflow analysis config
 # (broad-tdp-gws analysis/config/config*.yml -> preprocess.phenotype_channels_metadata,
 # index order). Same markers on every plate of this screen. Override per run.
 PHE_CHANNEL_LABELS=${PHE_CHANNEL_LABELS:-MAP2,STMN2_CE,STMN2_FL,TDP43,DAPI,TOMM20,FUS,DAPI_round2}
 _ROW=${WELL%/*}; _COL=${WELL#*/}
-MERGE_PARQUET=${MERGE_PARQUET:-${BRIEFLOW_OUTPUT}/merge/parquets/4/${_ROW}/${_COL}/merge_final.parquet}
+MERGE_PARQUET=${MERGE_PARQUET:-${BRIEFLOW_OUTPUT}/merge/parquets/${PLATE}/${_ROW}/${_COL}/merge_final.parquet}
 
 # Xvfb framebuffer size. Must be >= the browser's device-pixel viewport or the
 # HTML5 client's remote-resize fails (BadMatch), leaving a server/client size
@@ -69,6 +71,7 @@ docker run -d --name "$CONTAINER" \
     -e "XPRA_XVFB_SCREEN=${XPRA_XVFB_SCREEN}" \
     -e "XPRA_EXIT_WITH_CLIENT=${XPRA_EXIT_WITH_CLIENT}" \
     -e "BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT}" \
+    -e "PLATE=${PLATE}" \
     -e "PHE_ZARR=${PHE_ZARR}" \
     -e "SBS_ZARR=${SBS_ZARR}" \
     -e "MERGE_PARQUET=${MERGE_PARQUET}" \
