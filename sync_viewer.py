@@ -350,7 +350,66 @@ def _open_well_image(url):
     return container, canvas
 
 
-def _add_store(viewer, well, field: str, tag: str, visible: bool = True):
+def sbs_to_phe_affine(placement, phe_tile, sbs_site, n=9):
+    """3×3 affine taking SBS site pixels (i1, j1) to PHE tile pixels (i0, j0) (#32).
+
+    Both modalities' placements map tile pixels to the shared µm frame
+    (`placement.tile_pixel_to_um`, affine + small radial terms). The composition
+    SBS px → µm → PHE px is fitted by least squares on an n×n grid over the PHE
+    tile, so the overlay is exact where it matters (inside the tile). Measured on
+    plate 4 A1 against merge cell pairs: median residual 4–7 PHE px (~2 µm), vs
+    ~1,500 px unregistered. `placement` is the full two-modality dict."""
+    import placement as _pl
+    phe, sbs = placement["phenotype"], placement["sbs"]
+    hs, ws = sbs["dimensions"]
+    si, sj = np.meshgrid(np.linspace(0, hs - 1, n), np.linspace(0, ws - 1, n), indexing="ij")
+    spx = np.column_stack([si.ravel(), sj.ravel()])
+    sum_ = _pl.tile_pixel_to_um(sbs, int(sbs_site), spx)
+    inv_sbs, *_ = np.linalg.lstsq(np.column_stack([sum_, np.ones(len(sum_))]), spx, rcond=None)
+    h, w = phe["dimensions"]
+    pi, pj = np.meshgrid(np.linspace(0, h - 1, n), np.linspace(0, w - 1, n), indexing="ij")
+    ppx = np.column_stack([pi.ravel(), pj.ravel()])
+    pum = _pl.tile_pixel_to_um(phe, int(phe_tile), ppx)
+    spx_of_phe = np.column_stack([pum, np.ones(len(pum))]) @ inv_sbs          # µm → SBS px
+    M, *_ = np.linalg.lstsq(np.column_stack([spx_of_phe, np.ones(len(spx_of_phe))]), ppx, rcond=None)
+    aff = np.eye(3)
+    aff[:2, :2] = M[:2].T
+    aff[:2, 2] = M[2]
+    return aff
+
+
+def _affine_for_ndim(aff3, ndim):
+    """Embed a 2-D (y, x) affine into the last two axes of an `ndim`-D layer
+    (identity on leading axes such as channel/cycle). None stays None."""
+    if aff3 is None:
+        return None
+    out = np.eye(ndim + 1)
+    out[ndim - 2:ndim, ndim - 2:ndim] = aff3[:2, :2]
+    out[ndim - 2:ndim, ndim] = aff3[:2, 2]
+    return out
+
+
+@functools.lru_cache(maxsize=1)
+def _full_placement_for(placement_path):
+    """Both modalities' placement for the well, read once."""
+    import placement as _pl
+    return _pl.load_placement(str(placement_path))
+
+
+def sbs_registration(phe_field, sbs_site):
+    """The SBS→PHE affine for this tile/site pair, or None (unregistered display,
+    as before #32) when the placement is missing or either id is unknown."""
+    try:
+        aff = sbs_to_phe_affine(_full_placement_for(str(PLACEMENT_PARQUET)), int(phe_field), int(sbs_site))
+        print(f"SBS site {sbs_site} registered onto PHE tile {phe_field}: "
+              f"scale {np.hypot(aff[0, 0], aff[1, 0]):.4f}, shift ({aff[0, 2]:.0f}, {aff[1, 2]:.0f}) px")
+        return aff
+    except Exception as e:
+        print(f"SBS site {sbs_site} shown unregistered on PHE tile {phe_field} ({e})")
+        return None
+
+
+def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=None):
     """Add one store's stack for `field` as a SINGLE image layer with a channel slider.
 
     Deliberately NOT `channel_axis=0`: on the GPU-less xpra box every napari
@@ -383,6 +442,7 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True):
         multiscale=multiscale,
         # coarsest level = smallest read for the contrast window
         contrast_limits=_contrast_limits(pyramids[-1]),
+        affine=_affine_for_ndim(affine, pyramids[0].ndim),   # #32: SBS onto the PHE frame
     )
     return container
 
@@ -671,7 +731,8 @@ def _read_label_direct(labels_root: str, name: str):
     return None
 
 
-def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible: bool = True):
+def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible: bool = True,
+                affine=None):
     """Overlay a store's segmentation labels. On big1 both stores hold
     cells+nuclei (phenotype also identified_cytoplasms). Each label layer builds
     a Qt controls widget, so this is only called when masks are actually wanted.
@@ -693,7 +754,8 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
         for lbl_name in names:
             try:
                 lbl = _squeeze2d(container.get_label(name=lbl_name).get_array())
-                viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible, opacity=0.5)
+                viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible, opacity=0.5,
+                                  affine=_affine_for_ndim(affine, lbl.ndim))
             except Exception as e:
                 print(f"{tag} label '{lbl_name}' load failed for field {field}: {e}")
         return
@@ -703,7 +765,8 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
     for lbl_name in _list_label_dirs(labels_root):
         lbl = _read_label_direct(labels_root, lbl_name)
         if lbl is not None:
-            viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible, opacity=0.5)
+            viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible, opacity=0.5,
+                              affine=_affine_for_ndim(affine, lbl.ndim))
 
 
 def _mirror_current_style(layer, track_global_size: bool = False):
@@ -726,7 +789,7 @@ def _mirror_current_style(layer, track_global_size: bool = False):
     layer.events.current_symbol.connect(_sync_symbol)
 
 
-def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = True):
+def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = True, affine=None):
     """Matched-cell gene overlay. For PHE this places the aligned SBS gene call
     (gene_symbol_0 @ i_0/j_0) on the phenotype image — the "SBS gene names on
     the pheno image" view."""
@@ -741,6 +804,7 @@ def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = Tru
                 face_color_cycle=_PALETTE,
                 size=_POINT_SIZE,
                 visible=visible,
+                affine=_affine_for_ndim(affine, 2),
             )
             _mirror_current_style(layer, track_global_size=True)   # #14 size, #22 symbol
     except Exception as e:
@@ -1221,7 +1285,7 @@ def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet, o
 
 
 def _load_modality(viewer: napari.Viewer, well, field: str, tag: str,
-                   visible: bool = True, with_labels: bool = False):
+                   visible: bool = True, with_labels: bool = False, affine=None):
     """Add one modality's image (+ optionally labels) + matched-cell points.
 
     Each napari layer synchronously builds a Qt controls widget as it's inserted;
@@ -1232,14 +1296,14 @@ def _load_modality(viewer: napari.Viewer, well, field: str, tag: str,
     """
     t0 = perf_counter()
     try:
-        container = _add_store(viewer, well, field, tag, visible=visible)
+        container = _add_store(viewer, well, field, tag, visible=visible, affine=affine)
     except Exception as e:
         print(f"{tag} load failed for field {field}: {e}")
         container = None
 
     if container is not None and with_labels:
-        _add_labels(viewer, container, field, tag, visible=visible)
-    _add_points(viewer, field, tag, visible=visible)
+        _add_labels(viewer, container, field, tag, visible=visible, affine=affine)
+    _add_points(viewer, field, tag, visible=visible, affine=affine)
 
     print(f"  {tag} field {field} built in {perf_counter() - t0:.1f}s")
     return container
@@ -1288,8 +1352,10 @@ def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
         if containers is not None and c is not None:
             containers["PHE"] = c
         if show_sbs:
-            c = _load_modality(viewer, sbs_well, _sbs_field_for(field), "SBS",
-                               visible=True, with_labels=show_masks)
+            site = _sbs_field_for(field)
+            c = _load_modality(viewer, sbs_well, site, "SBS",
+                               visible=True, with_labels=show_masks,
+                               affine=sbs_registration(field, site))
             if containers is not None and c is not None:
                 containers["SBS"] = c
     if len(viewer.layers):
@@ -1477,8 +1543,11 @@ class FieldNavigator(Container):
         has_sbs = any(ly.name.startswith("SBS ") for ly in self._viewer.layers)
         if value and not has_sbs:
             with _quiet_selection(self._viewer):
-                c = _load_modality(self._viewer, self._sbs, _sbs_field_for(self._fields[self._idx]),
-                                   "SBS", visible=True, with_labels=self._show_masks.value)
+                field = self._fields[self._idx]
+                site = _sbs_field_for(field)
+                c = _load_modality(self._viewer, self._sbs, site,
+                                   "SBS", visible=True, with_labels=self._show_masks.value,
+                                   affine=sbs_registration(field, site))
             if c is not None:
                 self._containers["SBS"] = c
         else:
@@ -1498,9 +1567,12 @@ class FieldNavigator(Container):
             with _quiet_selection(self._viewer):
                 for tag, container in self._containers.items():
                     field = self._fields[self._idx]
-                    _add_labels(self._viewer, container,
-                                _sbs_field_for(field) if tag == "SBS" else field,
-                                tag, visible=True)
+                    if tag == "SBS":
+                        site = _sbs_field_for(field)
+                        _add_labels(self._viewer, container, site, tag, visible=True,
+                                    affine=sbs_registration(field, site))
+                    else:
+                        _add_labels(self._viewer, container, field, tag, visible=True)
             self._attach_cell_identity()
         else:
             for ly in label_layers:
