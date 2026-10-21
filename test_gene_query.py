@@ -157,9 +157,48 @@ def test_field_navigator_wires_the_gene_query_and_keeps_it_out_of_per_field():
     assert "self._find.clicked.connect(self._find_gene)" in src
     assert "self._next_hit.clicked.connect(self._go_next_hit)" in src
     assert "self._gene, self._find, self._next_hit" in src        # in the dock
-    per_field = re.search(r"per_field = \((.*?)\)", src, re.S).group(1)
+    per_field = inspect.getsource(sv.FieldNavigator._per_field.fget)
     assert "_gene" not in per_field and "_find" not in per_field  # usable from field mode
     assert re.search(r"self\._labels\s*=", src) is None             # magicgui reserved name
     find = inspect.getsource(sv.FieldNavigator._find_gene)
-    assert "self._show_well.value = True" in find                  # Find switches Whole well on
-    assert "_add_gene_layer(" in find and "gene_matches(" in find
+    assert "self._show_well.value = True" not in find              # #33: Find stays in the current mode
+    assert "gene_hits(" in find and "_draw_gene_rings()" in find
+    toggle = inspect.getsource(sv.FieldNavigator._toggle_well)
+    assert "_clear_hits()" not in toggle                           # #33: the query survives a mode switch
+    assert toggle.count("_show_hit()") == 2                        # current hit stays in view both ways
+    assert "_draw_gene_rings()" in inspect.getsource(sv.FieldNavigator._go_load)
+
+
+# ── 5. both modes (#33) ─────────────────────────────────────────────────────────
+def test_gene_hits_are_sorted_and_carry_canvas_positions_when_available():
+    df = _table()
+    hits, rows = sv.gene_hits(df, "tp53", _placement(), CANVAS)
+    assert list(hits["tile"]) == sorted(hits["tile"]) == [320, 959, 999] and len(rows) == 3
+    assert hits.loc[hits["tile"] != 999, ["row", "col"]].notna().all().all()
+    assert hits.loc[hits["tile"] == 999, "row"].isna().all()   # tile 999 is not in the placement
+    # without a canvas (no well image): same hits, no positions
+    hits2, _ = sv.gene_hits(df, "tp53")
+    assert list(hits2["tile"]) == list(hits["tile"]) and hits2["row"].isna().all()
+    assert len(sv.gene_hits(df, "NOPE")[0]) == 0
+
+
+def test_hit_target_per_mode():
+    import pandas as pd
+    hits = pd.DataFrame({"tile": [5, 7], "i_0": [10.0, 20.0], "j_0": [11.0, 21.0],
+                         "row": [100.0, np.nan], "col": [200.0, np.nan]})
+    assert sv.hit_target(hits, 0, True, "5") == ("well", 100.0, 200.0)
+    assert sv.hit_target(hits, 1, True, "5") is None                       # no canvas position
+    assert sv.hit_target(hits, 0, False, "5") == ("same", 10.0, 11.0)
+    assert sv.hit_target(hits, 1, False, "5") == ("jump", "7", 20.0, 21.0)
+
+
+def test_tile_gene_layer_rings_only_the_loaded_tile():
+    import pandas as pd
+    viewer = _FakeViewer()
+    viewer.layers.append(_FakeLayer(np.empty((0, 2)), {"name": "PHE [7]"}))
+    hits = pd.DataFrame({"tile": [5, 7, 7], "i_0": [1.0, 2.0, 3.0], "j_0": [1.0, 2.0, 3.0]})
+    assert sv._add_tile_gene_layer(viewer, "tp53", hits, "7") == 2
+    assert [ly.name for ly in viewer.layers] == ["PHE [7]", "gene TP53 [7]"]
+    assert len(viewer.layers[1].coords) == 2 and viewer.layers[1].kw["symbol"] == "ring"
+    assert sv._add_tile_gene_layer(viewer, "tp53", hits, "9") == 0       # replaces, draws nothing
+    assert [ly.name for ly in viewer.layers] == ["PHE [7]"]
