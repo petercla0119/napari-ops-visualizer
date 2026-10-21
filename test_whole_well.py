@@ -232,5 +232,5 @@ def test_gcp_launcher_forwards_the_points_cap():
 
 
 def test_points_cap_default_is_the_measured_one():
-    # #31: 150k judged responsive in the browser on 2026-10-22; env still overrides.
+    # #31: 150k judged responsive in the browser on 2026-10-21; env still overrides.
     assert sv.WELL_POINTS_MAX == 150000 or "WELL_POINTS_MAX" in __import__("os").environ

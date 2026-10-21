@@ -112,7 +112,7 @@ PLACEMENT_PARQUET = os.environ.get("PLACEMENT_PARQUET", _PLACEMENT_DEFAULT)
 # #31: draw time is ~1.7 µs per point per frame on the GPU-less xpra box (pan and
 # zoom alike, colour-independent; bench_well_points.py), so the cap is a linear
 # trade. 150k = ~0.3 s per frame, judged "a little laggy but fine" in the browser
-# on 2026-10-22; 593k (the full well) would be ~1 s per frame.
+# on 2026-10-21; 593k (the full well) would be ~1 s per frame.
 WELL_POINTS_MAX = int(os.environ.get("WELL_POINTS_MAX", "150000"))
 
 
