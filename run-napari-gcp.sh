@@ -63,8 +63,17 @@ case "$BRIEFLOW_OUTPUT" in
   *) DATA_MOUNT=(-v "${BRIEFLOW_OUTPUT}:${BRIEFLOW_OUTPUT}:ro") ;;
 esac
 
+# Self-heal (#49): the image's own command starts napari with `--start`, so when
+# napari dies (seen: a Mesa swrast segfault) xpra keeps serving an empty session
+# and Docker sees a healthy container. Run xpra with `--start-child` +
+# `--exit-with-children=yes` so it exits with napari, and let Docker restart the
+# container. Everything else mirrors the image's command (XPRA_* env expands
+# inside the container). ONE line: a newline inside the string splits the command.
+XPRA_CMD='echo "Launching napari on Xpra (self-healing). Connect via http://localhost:$XPRA_PORT"; exec xpra start --bind-tcp=0.0.0.0:$XPRA_PORT --html=on --start-child="$XPRA_START" --exit-with-children=yes --exit-with-client="$XPRA_EXIT_WITH_CLIENT" --daemon=no --xvfb="/usr/bin/Xvfb +extension Composite -screen 0 $XPRA_XVFB_SCREEN -nolisten tcp -noreset" --pulseaudio=no --notifications=no --bell=no $DISPLAY'
+
 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 docker run -d --name "$CONTAINER" \
+    --restart unless-stopped \
     -p "127.0.0.1:${PORT}:${PORT}" \
     -e "XPRA_PORT=${PORT}" \
     -e "XPRA_START=python3 -u /workspace/sync_viewer.py" \
@@ -81,7 +90,7 @@ docker run -d --name "$CONTAINER" \
     -v "${NUMBA_CACHE}:/cache/numba" \
     "${POINTS_ENV[@]}" \
     "${DATA_MOUNT[@]}" \
-    "$IMAGE"
+    "$IMAGE" /bin/sh -c "$XPRA_CMD"
 
 echo "Started $CONTAINER on 127.0.0.1:${PORT}."
 echo "Follow startup:  docker logs -f ${CONTAINER}"
