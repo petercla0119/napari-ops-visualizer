@@ -431,3 +431,10 @@ def test_dock_is_compacted_and_capped(monkeypatch):
     main = Path(sv.__file__).read_text()
     assert "dock.setMaximumWidth(_DOCK_WIDTH)" in main and sv._DOCK_WIDTH <= 300
     sv._compact(object())   # no .native → prints 'compact dock skipped', no raise
+
+
+def test_gcp_launcher_self_heals():
+    # #49: xpra must exit with napari and Docker must restart the container.
+    src = (Path(__file__).parent / "run-napari-gcp.sh").read_text()
+    assert "--start-child=" in src and "--exit-with-children=yes" in src
+    assert "--restart unless-stopped" in src and '/bin/sh -c "$XPRA_CMD"' in src
