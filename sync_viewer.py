@@ -460,25 +460,74 @@ def _hex_to_colormap(hexstr, name):
         return None
 
 
-def _add_channel_overlay(viewer, well, field, indices, labels, colors) -> list[str]:
+class ChannelStyleLock:
+    """Per-marker colormap + contrast limits remembered while locked (issue #62). PURE.
+
+    Keyed by marker *name*, not layer or channel index, so a style survives the
+    per-field layer teardown and a reordered channel list. While ``on``:
+    ``remember`` stores the style the user set and ``style_for`` hands it back to
+    the overlay builder; the lock follows further adjustments because every
+    adjustment calls ``remember`` again. Turning the lock off forgets everything,
+    so new layers come up with the defaults; markers never styled keep their
+    defaults even while locked. Session-only — persistence is a follow-on.
+    """
+    def __init__(self):
+        self._on = False
+        self.styles: dict = {}          # marker -> (colormap, contrast_limits)
+
+    @property
+    def on(self) -> bool:
+        return self._on
+
+    @on.setter
+    def on(self, value: bool):
+        self._on = bool(value)
+        if not self._on:
+            self.styles.clear()
+
+    def remember(self, marker, colormap, contrast_limits):
+        if self._on and marker:
+            self.styles[marker] = (colormap, tuple(float(v) for v in contrast_limits))
+
+    def style_for(self, marker):
+        """(colormap, contrast_limits) to apply, or (None, None) for the defaults."""
+        return self.styles.get(marker, (None, None)) if self._on else (None, None)
+
+    def attach(self, layer, marker):
+        """Keep the stored style in step with the layer's controls (best-effort:
+        a layer without these events just isn't tracked)."""
+        def _capture(_evt=None, ly=layer, m=marker):
+            self.remember(m, ly.colormap, ly.contrast_limits)
+        try:
+            layer.events.colormap.connect(_capture)
+            layer.events.contrast_limits.connect(_capture)
+        except Exception as e:
+            print(f"style lock: cannot track {marker}: {e}")
+
+
+def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None) -> list[str]:
     """Additive per-channel overlay for the picker-selected `indices` (capped at
     CAP). Mirrors `_add_store`'s lazy dask slice + `_contrast_limits`: each channel
     is its own single-channel layer named by marker/label and colored by its
-    metadata/omero hex when present, else the palette. Returns the layer names
-    added so the caller can remove them on rebuild (no leak)."""
+    metadata/omero hex when present, else the palette. A locked style for the
+    marker (`lock`, #62) wins over both and skips the default contrast read.
+    Returns the layer names added so the caller can remove them on rebuild."""
     container = well.get_image(field)
     data = container.get_image().get_array(mode="dask")[0, :, 0, :, :]  # (c,y,x) lazy
     names = []
     for k, i in enumerate(indices[:CAP]):
-        cmap = _hex_to_colormap(colors[i], labels[i]) if colors[i] else None
+        locked_cmap, locked_limits = lock.style_for(labels[i]) if lock else (None, None)
+        cmap = locked_cmap or (_hex_to_colormap(colors[i], labels[i]) if colors[i] else None)
         name = f"{labels[i]} [{field}]"
-        viewer.add_image(
+        layer = viewer.add_image(
             data[i],
             name=name,
             colormap=cmap or _PALETTE[k % len(_PALETTE)],
             blending="additive",
-            contrast_limits=_contrast_limits(data[i:i + 1]),
+            contrast_limits=locked_limits or _contrast_limits(data[i:i + 1]),
         )
+        if lock is not None:
+            lock.attach(layer, labels[i])
         names.append(name)
     return names
 
@@ -1492,6 +1541,7 @@ class FieldNavigator(Container):
         self._ch_colors = colors or []        # per-channel hex (no '#') or None
         self._overlay_indices: list[int] = [] # picker selection, remembered across fields
         self._overlay_names: list[str] = []   # names of the current overlay layers
+        self._style_lock = ChannelStyleLock() # #62: per-marker style while Lock is on
 
         self._status = Label(value=f"Field: {fields[0]}  (1/{len(fields)})")
         # ponytail: a LineEdit "go to field" instead of a ComboBox listing all
@@ -1515,6 +1565,11 @@ class FieldNavigator(Container):
             tooltip="Pick markers to overlay (ctrl/cmd-click for several); turns the overlay on",
         )
         self._show_channels = CheckBox(text="Show channel overlay", value=False)
+        # Lock channel style (#62): remember each marker's colormap + contrast
+        # limits while ticked and reapply them on every rebuild of that marker's
+        # overlay layer. One box for all channels; untick = defaults again.
+        self._lock = CheckBox(text="Lock channel style", value=False,
+                              tooltip="Remember each marker's colormap and contrast limits across fields")
         # Whole-well mode (issues #3/#8): swap the per-field view for the
         # positions-rendered well mosaic + sampled matched cells. One canvas, one
         # mode — per-field widgets are disabled while it is on.
@@ -1540,6 +1595,7 @@ class FieldNavigator(Container):
         self._show_masks.changed.connect(self._toggle_masks)
         self._channels.changed.connect(self._on_channel_select)
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
+        self._lock.changed.connect(self._toggle_lock)
         self._show_well.changed.connect(self._toggle_well)
         self._find.clicked.connect(self._find_gene)
         self._next_hit.clicked.connect(self._go_next_hit)
@@ -1553,7 +1609,7 @@ class FieldNavigator(Container):
                              layout="horizontal", labels=False)
         super().__init__(
             widgets=[self._status, self._jump, nav_row, self._show_sbs, self._show_masks,
-                     self._channels, self._show_channels, self._show_well,
+                     self._channels, self._show_channels, self._lock, self._show_well,
                      self._gene, gene_row],   # self._gene, self._find, self._next_hit in the dock
             label="Field Navigator",
         )
@@ -1640,7 +1696,7 @@ class FieldNavigator(Container):
     @property
     def _per_field(self):
         return (self._jump, self._prev, self._next, self._load, self._show_sbs,
-                self._show_masks, self._channels, self._show_channels)
+                self._show_masks, self._channels, self._show_channels, self._lock)
 
     def _set_well_checkbox_quietly(self, value):
         """Flip the Whole well box without firing _toggle_well."""
@@ -1831,6 +1887,21 @@ class FieldNavigator(Container):
             return
         self._rebuild_overlay()
 
+    def _toggle_lock(self, value):
+        """Lock channel style (#62). On: capture the current overlay layers' styles
+        so "tick once it looks right" needs no further adjustment, then track
+        changes. Off: forget everything; layers already built keep their look,
+        new ones come up with the defaults."""
+        self._style_lock.on = value
+        if not value:
+            return
+        for ly in list(self._viewer.layers):
+            name = getattr(ly, "name", "")
+            if name in self._overlay_names:
+                marker = name.rsplit(" [", 1)[0]
+                with contextlib.suppress(Exception):
+                    self._style_lock.remember(marker, ly.colormap, ly.contrast_limits)
+
     def _rebuild_overlay(self):
         """Remove any prior overlay layers, then (re)build for the current field
         when the toggle is on and channels are selected. Name-matched removal keeps
@@ -1844,7 +1915,8 @@ class FieldNavigator(Container):
         with _quiet_selection(self._viewer):
             self._overlay_names = _add_channel_overlay(
                 self._viewer, self._phe, self._fields[self._idx],
-                self._overlay_indices, self._ch_labels, self._ch_colors)
+                self._overlay_indices, self._ch_labels, self._ch_colors,
+                lock=self._style_lock)
         picked = ", ".join(self._ch_labels[i] for i in self._overlay_indices if i < len(self._ch_labels))
         self._status.value = f"Overlay: {picked} [{self._fields[self._idx]}]"
 
