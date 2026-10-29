@@ -1008,6 +1008,18 @@ def load_well_points(parquet_path, placement_path, canvas, limit=None, seed=0):
     return coords[idx], {k: v[idx] for k, v in feats.items()}, total
 
 
+def _camera(viewer):
+    """The viewer's camera on any napari we run on (#58).
+
+    napari 0.9 moved it to ``viewer.scene.camera`` and turned ``viewer.camera``
+    into a deprecated alias whose warning napari shows as an in-window banner on
+    every access; napari 0.6 (local env) and the suite's fake viewers only have
+    ``viewer.camera``. One accessor, no banner on either.
+    """
+    scene = getattr(viewer, "scene", None)
+    return scene.camera if scene is not None else viewer.camera
+
+
 def viewport_rows(coords, center, zoom, canvas_hw, pad=0.0):
     """Boolean mask of canvas `coords` inside the camera viewport (optionally padded
     by `pad` viewports on each side). `center` is (…, y, x) in canvas px, `zoom` is
@@ -1041,7 +1053,8 @@ class _ViewportPoints:
         self.mode, self._rect = "sample", None
         self._connected = []
         try:
-            for ev in (viewer.camera.events.zoom, viewer.camera.events.center):
+            cam = _camera(viewer)
+            for ev in (cam.events.zoom, cam.events.center):
                 ev.connect(self._schedule)
                 self._connected.append(ev)
         except Exception as e:
@@ -1081,7 +1094,8 @@ class _ViewportPoints:
         if self.layer not in self.viewer.layers:     # Whole well was left; stop listening
             self.disconnect()
             return
-        center, zoom = self.viewer.camera.center, float(self.viewer.camera.zoom)
+        cam = _camera(self.viewer)
+        center, zoom = cam.center, float(cam.zoom)
         hw = self.canvas_hw()
         view = viewport_rows(self.coords, center, zoom, hw)             # what is on screen
         if self.mode == "viewport" and self._rect is not None:
@@ -1781,8 +1795,9 @@ class FieldNavigator(Container):
         else:
             self._jump.value = tile
             self._go_load()
-        self._viewer.camera.center = (0, float(i), float(j))   # (c, y, x) field image
-        self._viewer.camera.zoom = _CELL_ZOOM
+        cam = _camera(self._viewer)
+        cam.center = (0, float(i), float(j))   # (c, y, x) field image
+        cam.zoom = _CELL_ZOOM
         self._status.value = f"Field: {tile}  ({self._idx + 1}/{len(self._fields)})  cell at ({i:.0f}, {j:.0f})"
 
     # ── gene query (#6, both modes #33) ───────────────────────────────────────
@@ -1863,13 +1878,14 @@ class FieldNavigator(Container):
             self._status.value = (f"hit {self._hit + 1}/{n}  ({self._gene_name})  tile {tile}"
                                   f"  — no canvas position (tile missing from the placement)")
             return
+        cam = _camera(self._viewer)
         if target[0] == "well":
-            self._viewer.camera.center = (0, target[1], target[2])   # CYX mosaic
-            self._viewer.camera.zoom = _HIT_ZOOM
+            cam.center = (0, target[1], target[2])   # CYX mosaic
+            cam.zoom = _HIT_ZOOM
             where = f"canvas ({target[1]:.0f}, {target[2]:.0f})"
         elif target[0] == "same":
-            self._viewer.camera.center = (0, target[1], target[2])
-            self._viewer.camera.zoom = _CELL_ZOOM
+            cam.center = (0, target[1], target[2])
+            cam.zoom = _CELL_ZOOM
             where = f"cell ({target[1]:.0f}, {target[2]:.0f})"
         else:
             self.jump_to_cell(target[1], target[2], target[3])
