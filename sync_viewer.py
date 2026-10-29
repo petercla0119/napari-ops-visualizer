@@ -147,6 +147,32 @@ def _parse_channel_labels(value) -> list[str]:
 PHE_CHANNEL_LABELS = _parse_channel_labels(os.environ.get("PHE_CHANNEL_LABELS"))
 
 
+def _parse_masks_visible(value):
+    """Mask names that come up visible under *Show masks* (#54, option A).
+
+    Comma list of label names (``cells``, ``nuclei``, ``identified_cytoplasms``);
+    unset/blank → ``{"cells"}``; ``all`` → None (no filter); ``none`` → empty set.
+    Every mask is still built — hidden, not skipped — because the hover identity
+    lookup (#4/#9) samples the ``PHE cells`` layer.
+    """
+    v = (value or "").strip().lower()
+    if not v:
+        return {"cells"}
+    if v == "all":
+        return None
+    if v == "none":
+        return set()
+    return {s.strip() for s in v.split(",") if s.strip()}
+
+
+MASKS_VISIBLE = _parse_masks_visible(os.environ.get("PHE_MASKS_VISIBLE"))
+
+
+def _mask_visible(lbl_name) -> bool:
+    """Whether a mask named `lbl_name` is shown by default (see MASKS_VISIBLE)."""
+    return MASKS_VISIBLE is None or lbl_name in MASKS_VISIBLE
+
+
 # ── open plates ───────────────────────────────────────────────────────────────
 class _FieldWell:
     """Duck-typed 'well' for a brieflow zarr that has no plate/well group
@@ -838,7 +864,8 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
         for lbl_name in names:
             try:
                 lbl = _squeeze2d(container.get_label(name=lbl_name).get_array())
-                _style_mask(viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible,
+                _style_mask(viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]",
+                                              visible=visible and _mask_visible(lbl_name),
                                               opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
             except Exception as e:
                 print(f"{tag} label '{lbl_name}' load failed for field {field}: {e}")
@@ -849,7 +876,8 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
     for lbl_name in _list_label_dirs(labels_root):
         lbl = _read_label_direct(labels_root, lbl_name)
         if lbl is not None:
-            _style_mask(viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible,
+            _style_mask(viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]",
+                                          visible=visible and _mask_visible(lbl_name),
                                           opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
 
 
@@ -1751,8 +1779,10 @@ class FieldNavigator(Container):
                         _add_labels(self._viewer, container, field, tag, visible=True)
             self._attach_cell_identity()
         else:
+            # #54: re-ticking restores the default-visible set, not every mask.
             for ly in label_layers:
-                ly.visible = value
+                lbl_name = ly.name.split(" ")[1] if " " in ly.name else ly.name
+                ly.visible = value and _mask_visible(lbl_name)
 
     def _toggle_outline(self, value):
         """Outline masks (#55): restyle every Labels layer now; _add_labels picks

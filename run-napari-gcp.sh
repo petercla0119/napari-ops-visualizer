@@ -44,6 +44,9 @@ XPRA_XVFB_SCREEN=${XPRA_XVFB_SCREEN:-3840x2160x24+32}
 # single owner of the default:  WELL_POINTS_MAX=150000 bash run-napari-gcp.sh
 POINTS_ENV=()
 [ -n "${WELL_POINTS_MAX:-}" ] && POINTS_ENV=(-e "WELL_POINTS_MAX=${WELL_POINTS_MAX}")
+# Default-visible masks under "Show masks" (#54): comma list / all / none; the
+# viewer defaults to "cells". Forwarded only when set, like WELL_POINTS_MAX.
+[ -n "${PHE_MASKS_VISIBLE:-}" ] && POINTS_ENV+=(-e "PHE_MASKS_VISIBLE=${PHE_MASKS_VISIBLE}")
 
 # Keep the xpra server (and container) alive when the browser tab closes/reloads.
 # The napari-xpra image defaults to exit-with-client=yes, so a reload tears the
