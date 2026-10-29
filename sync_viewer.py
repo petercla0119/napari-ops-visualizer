@@ -1187,7 +1187,7 @@ def _add_tile_gene_layer(viewer, gene, hits, field):
     if not len(sub):
         return 0
     with _quiet_selection(viewer):
-        viewer.add_points(
+        layer = viewer.add_points(
             sub[["i_0", "j_0"]].to_numpy(dtype=float),
             name=f"{_GENE_LAYER_PREFIX}{str(gene).strip().upper()} [{field}]",
             symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
@@ -1195,6 +1195,7 @@ def _add_tile_gene_layer(viewer, gene, hits, field):
             border_color="yellow",
             size=_POINT_SIZE * 4,   # ponytail: fixed cross on one cell; slider adjusts
         )
+        _mirror_current_style(layer)   # #60: size slider / symbol apply to the cross, as in well mode
     return int(len(sub))
 
 
