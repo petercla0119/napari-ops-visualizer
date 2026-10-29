@@ -1599,8 +1599,13 @@ class FieldNavigator(Container):
         build them for the current field (with masks iff the masks toggle is on);
         afterwards it's a cheap visibility flip.
         """
-        has_sbs = any(ly.name.startswith("SBS ") for ly in self._viewer.layers)
-        if value and not has_sbs:
+        # #65: key on the SBS *image* layer. Leftover SBS layers (masks or points
+        # after the user deleted the image in the layer list) used to satisfy a
+        # "starts with 'SBS '" check, so re-ticking never rebuilt the image.
+        has_image = any(ly.name.startswith("SBS [") for ly in self._viewer.layers)
+        if value and not has_image:
+            for ly in [ly for ly in list(self._viewer.layers) if ly.name.startswith("SBS ")]:
+                self._viewer.layers.remove(ly)      # rebuild the full stack, no duplicates
             with _quiet_selection(self._viewer):
                 field = self._fields[self._idx]
                 site = _sbs_field_for(field)
