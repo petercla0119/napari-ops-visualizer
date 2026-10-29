@@ -9,10 +9,12 @@ Run:
 
 import inspect
 import re
+import types
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
 import pytest
 
 import placement as pl
@@ -202,3 +204,37 @@ def test_tile_gene_layer_rings_only_the_loaded_tile():
     assert len(viewer.layers[1].coords) == 2 and viewer.layers[1].kw["symbol"] == "cross"
     assert sv._add_tile_gene_layer(viewer, "tp53", hits, "9") == 0       # replaces, draws nothing
     assert [ly.name for ly in viewer.layers] == ["PHE [7]"]
+
+
+def test_tile_gene_cross_follows_the_size_slider():
+    """#60: the tile-mode cross ignored the layer-controls size slider — only the
+    well-mode layer had _mirror_current_style. Opacity worked, size did not."""
+    import pandas as pd
+
+    class _Emitter:
+        def __init__(self):
+            self.cbs = []
+
+        def connect(self, fn):
+            self.cbs.append(fn)
+
+        def emit(self):
+            for fn in self.cbs:
+                fn(None)
+
+    class _SliderLayer(_FakeLayer):
+        def __init__(self, coords, kw):
+            super().__init__(coords, kw)
+            self.events = types.SimpleNamespace(current_size=_Emitter(), current_symbol=_Emitter())
+
+    class _SliderViewer(_FakeViewer):
+        def add_points(self, coords, **kw):
+            ly = _SliderLayer(coords, kw); self.layers.append(ly); return ly
+
+    viewer = _SliderViewer()
+    hits = pd.DataFrame({"tile": [7], "i_0": [2.0], "j_0": [2.0]})
+    assert sv._add_tile_gene_layer(viewer, "tp53", hits, "7") == 1
+    ly = viewer.layers[0]
+    ly.current_size = 90                    # drag the slider
+    ly.events.current_size.emit()
+    assert ly.size == 90
