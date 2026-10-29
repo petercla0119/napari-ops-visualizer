@@ -16,6 +16,9 @@ Run:
 """
 
 import json
+import os
+
+import pytest
 
 import sync_viewer as sv
 
@@ -162,3 +165,72 @@ def test_picking_a_channel_turns_the_overlay_on_and_reports_it():
     sel = inspect.getsource(sv.FieldNavigator._on_channel_select)
     assert "self._show_channels.value = True" in sel and "return" in sel
     assert "Overlay: " in inspect.getsource(sv.FieldNavigator._rebuild_overlay)
+
+
+# ── #51: controls panel must follow the layer added under _quiet_selection ──
+def _real_layerlist():
+    from napari.components import LayerList
+    from napari.layers import Image
+    import numpy as np
+    return LayerList(), lambda n: Image(np.zeros((4, 4), dtype="uint8"), name=n)
+
+
+def test_quiet_selection_emits_active_once_after_block():
+    import types
+    layers, img = _real_layerlist()
+    viewer = types.SimpleNamespace(layers=layers)
+    seen, changed = [], []
+    layers.selection.events.active.connect(lambda e: seen.append(e.value))
+    layers.selection.events.changed.connect(lambda e: changed.append(e))
+    with sv._quiet_selection(viewer):
+        a, b = img("A"), img("B")
+        layers.append(a)
+        layers.append(b)
+        assert seen == [] and changed == []   # cascade suppressed during the adds
+    assert seen == [b]                    # exactly one `active`, for the final active layer
+    assert len(changed) == 1              # and one `changed` (what napari 0.9's panel listens to)
+    assert layers.selection.active is b
+
+
+def test_quiet_selection_silent_when_nothing_changed():
+    import types
+    layers, img = _real_layerlist()
+    layers.append(img("A"))
+    viewer = types.SimpleNamespace(layers=layers)
+    seen = []
+    layers.selection.events.active.connect(lambda e: seen.append(e.value))
+    with sv._quiet_selection(viewer):
+        pass
+    assert seen == []
+
+
+def test_quiet_selection_falls_back_without_a_selection_api():
+    import types
+    viewer = types.SimpleNamespace(layers=[])  # test stubs have no .selection
+    with sv._quiet_selection(viewer):
+        viewer.layers.append("x")
+    assert viewer.layers == ["x"]
+
+
+@pytest.mark.skipif(
+    os.environ.get("NAPARI_REAL_VIEWER") != "1",
+    reason="real Qt opt-in: set NAPARI_REAL_VIEWER=1 on a box with a GL backend "
+           "(e.g. inside napari-gcp:dev under xvfb-run) — guards against the napari "
+           "version wiring the controls panel to a different selection event",
+)
+def test_real_viewer_controls_panel_follows_layer_added_under_quiet_selection():
+    import numpy as np
+    import napari
+    from qtpy.QtWidgets import QApplication
+
+    viewer = napari.Viewer(show=False)
+    try:
+        controls = viewer.window._qt_viewer.controls
+        viewer.add_image(np.zeros((4, 4)), name="stale")
+        QApplication.processEvents()
+        with sv._quiet_selection(viewer):
+            viewer.add_image(np.zeros((4, 4)), name="fresh")
+        QApplication.processEvents()
+        assert controls.currentWidget().layer.name == "fresh"
+    finally:
+        viewer.close()
