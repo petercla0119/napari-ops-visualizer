@@ -42,6 +42,8 @@ class _FakeLayer:
         self.name = kw.get("name")
         self.colormap = kw.get("colormap")
         self.contrast_limits = kw.get("contrast_limits")
+        # napari sets the slider range to the explicit limits when they are passed
+        self.contrast_limits_range = tuple(kw["contrast_limits"]) if kw.get("contrast_limits") is not None else None
         self.events = _Events()
         self.kw = kw
 
@@ -160,3 +162,42 @@ def test_ticking_lock_captures_the_current_overlay_layers():
     assert "PHE" not in nav._style_lock.styles
     nav._toggle_lock(False)
     assert nav._style_lock.styles == {} and nav._style_lock.on is False
+
+
+# ── 4. the slider range travels with the limits (Claire's browser check 2026-10-29) ──
+def test_lock_remembers_the_slider_range_and_reapplies_it():
+    """napari sets contrast_limits_range = contrast_limits when limits are passed
+    explicitly, so a rebuilt layer's slider sat at both ends and read as 'reset'
+    even though the rendering was right. The lock must carry the range too."""
+    lock = sv.ChannelStyleLock()
+    lock.on = True
+    lock.remember("MAP2", "green", (5.0, 50.0), contrast_limits_range=(0.0, 999.0))
+    assert lock.style_for("MAP2") == ("green", (5.0, 50.0))
+    assert lock.range_for("MAP2") == (0.0, 999.0)
+    viewer = _FakeViewer()
+    sv._add_channel_overlay(viewer, _FakeWell(), "913", [1], ["DAPI", "MAP2"], [None, None], lock=lock)
+    ly = viewer.layers[0]
+    assert ly.contrast_limits_range == (0.0, 999.0)        # slider spans the original data range
+    assert ly.kw["contrast_limits"] == (5.0, 50.0)          # handles where the user left them
+
+
+def test_adjusting_a_layer_captures_its_range_too():
+    viewer, lock = _FakeViewer(), sv.ChannelStyleLock()
+    lock.on = True
+    sv._add_channel_overlay(viewer, _FakeWell(), "22", [1], ["DAPI", "MAP2"], [None, None], lock=lock)
+    ly = viewer.layers[0]
+    ly.contrast_limits_range = (0.0, 4095.0)
+    ly.contrast_limits = [3.0, 9.0]
+    ly.events.contrast_limits()
+    assert lock.range_for("MAP2") == (0.0, 4095.0)
+
+
+def test_ticking_lock_captures_the_range_of_current_layers():
+    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
+    nav._style_lock = sv.ChannelStyleLock()
+    nav._viewer = _FakeViewer()
+    ly = nav._viewer.add_image(None, name="MAP2 [22]", colormap="green", contrast_limits=[7.0, 70.0])
+    ly.contrast_limits_range = (0.0, 500.0)
+    nav._overlay_names = ["MAP2 [22]"]
+    nav._toggle_lock(True)
+    assert nav._style_lock.range_for("MAP2") == (0.0, 500.0)

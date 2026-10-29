@@ -474,6 +474,7 @@ class ChannelStyleLock:
     def __init__(self):
         self._on = False
         self.styles: dict = {}          # marker -> (colormap, contrast_limits)
+        self.ranges: dict = {}          # marker -> contrast_limits_range (the slider span)
 
     @property
     def on(self) -> bool:
@@ -484,20 +485,31 @@ class ChannelStyleLock:
         self._on = bool(value)
         if not self._on:
             self.styles.clear()
+            self.ranges.clear()
 
-    def remember(self, marker, colormap, contrast_limits):
+    def remember(self, marker, colormap, contrast_limits, contrast_limits_range=None):
+        """Store the style; the slider range travels with it because napari sets
+        ``contrast_limits_range = contrast_limits`` when limits are passed to
+        ``add_image``, which parks both handles at the ends and reads as a reset."""
         if self._on and marker:
             self.styles[marker] = (colormap, tuple(float(v) for v in contrast_limits))
+            if contrast_limits_range is not None:
+                self.ranges[marker] = tuple(float(v) for v in contrast_limits_range)
 
     def style_for(self, marker):
         """(colormap, contrast_limits) to apply, or (None, None) for the defaults."""
         return self.styles.get(marker, (None, None)) if self._on else (None, None)
 
+    def range_for(self, marker):
+        """Slider span to restore, or None."""
+        return self.ranges.get(marker) if self._on else None
+
     def attach(self, layer, marker):
         """Keep the stored style in step with the layer's controls (best-effort:
         a layer without these events just isn't tracked)."""
         def _capture(_evt=None, ly=layer, m=marker):
-            self.remember(m, ly.colormap, ly.contrast_limits)
+            self.remember(m, ly.colormap, ly.contrast_limits,
+                          getattr(ly, "contrast_limits_range", None))
         try:
             layer.events.colormap.connect(_capture)
             layer.events.contrast_limits.connect(_capture)
@@ -527,6 +539,13 @@ def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None
             contrast_limits=locked_limits or _contrast_limits(data[i:i + 1]),
         )
         if lock is not None:
+            rng = lock.range_for(labels[i])
+            if rng is not None and locked_limits:
+                # Restore the slider span, then the handles (range first: napari
+                # clamps limits into the range).
+                with contextlib.suppress(Exception):
+                    layer.contrast_limits_range = rng
+                    layer.contrast_limits = locked_limits
             lock.attach(layer, labels[i])
         names.append(name)
     return names
@@ -1900,7 +1919,8 @@ class FieldNavigator(Container):
             if name in self._overlay_names:
                 marker = name.rsplit(" [", 1)[0]
                 with contextlib.suppress(Exception):
-                    self._style_lock.remember(marker, ly.colormap, ly.contrast_limits)
+                    self._style_lock.remember(marker, ly.colormap, ly.contrast_limits,
+                                              getattr(ly, "contrast_limits_range", None))
 
     def _rebuild_overlay(self):
         """Remove any prior overlay layers, then (re)build for the current field
