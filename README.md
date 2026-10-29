@@ -1,5 +1,7 @@
 # napari-ops-visualizer
 
+> **Active development and documentation live on the [`gcp-vm`](https://github.com/petercla0119/napari-ops-visualizer/tree/gcp-vm) branch**, which is what runs on the `napari-viewer` VM. Start at [`docs/source/index.md`](https://github.com/petercla0119/napari-ops-visualizer/blob/gcp-vm/docs/source/index.md) there. This `main` branch is the original Cheaha-era viewer and is not updated.
+
 A napari viewer for exploring [brieflow](https://github.com/cheeseman-lab/brieflow) OPS
 (optical pooled screen) pipeline outputs — loads SBS and phenotype OME-Zarr stores
 side-by-side with synchronized per-field (tile) navigation.
