@@ -799,6 +799,22 @@ def _read_label_direct(labels_root: str, name: str):
     return None
 
 
+# Outline masks (#55): one dock checkbox flips every Labels layer between a
+# filled 50 % overlay and a 1-px contour at full opacity. ponytail: a module
+# global like _POINT_SIZE rather than threading a flag through _toggle_* →
+# _add_labels; napari's Labels.contour is not a constructor argument, so the
+# style is applied right after each add_labels.
+_MASK_OUTLINE = False
+
+
+def _style_mask(layer):
+    """Apply the current filled/outline style to one Labels layer."""
+    if _MASK_OUTLINE:
+        layer.contour, layer.opacity = 1, 1.0
+    else:
+        layer.contour, layer.opacity = 0, 0.5
+
+
 def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible: bool = True,
                 affine=None):
     """Overlay a store's segmentation labels. On big1 both stores hold
@@ -822,8 +838,8 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
         for lbl_name in names:
             try:
                 lbl = _squeeze2d(container.get_label(name=lbl_name).get_array())
-                viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible, opacity=0.5,
-                                  affine=_affine_for_ndim(affine, lbl.ndim))
+                _style_mask(viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible,
+                                              opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
             except Exception as e:
                 print(f"{tag} label '{lbl_name}' load failed for field {field}: {e}")
         return
@@ -833,8 +849,8 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
     for lbl_name in _list_label_dirs(labels_root):
         lbl = _read_label_direct(labels_root, lbl_name)
         if lbl is not None:
-            viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible, opacity=0.5,
-                              affine=_affine_for_ndim(affine, lbl.ndim))
+            _style_mask(viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]", visible=visible,
+                                          opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
 
 
 def _mirror_current_style(layer, track_global_size: bool = False):
@@ -1589,6 +1605,10 @@ class FieldNavigator(Container):
         # built lazily on first toggle.
         self._show_sbs = CheckBox(text="Show SBS cycles", value=False)
         self._show_masks = CheckBox(text="Show masks", value=False)
+        # Outline masks (#55): contours instead of filled regions so the marker
+        # signal inside each cell stays visible. Applies to masks built later too.
+        self._outline = CheckBox(text="Outline masks", value=False,
+                                 tooltip="Draw segmentation masks as 1-px outlines instead of filled regions")
         # Channel picker (issue #7): opt-in, off by default, additive overlay of up
         # to CAP channels labelled by marker (or c{i}). ponytail: a Select (value =
         # channel index) over a custom checkbox grid — labels stay unique-safe.
@@ -1627,6 +1647,7 @@ class FieldNavigator(Container):
         self._load.clicked.connect(self._go_load)
         self._show_sbs.changed.connect(self._toggle_sbs)
         self._show_masks.changed.connect(self._toggle_masks)
+        self._outline.changed.connect(self._toggle_outline)
         self._channels.changed.connect(self._on_channel_select)
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
         self._lock.changed.connect(self._toggle_lock)
@@ -1643,7 +1664,7 @@ class FieldNavigator(Container):
         gene_row = Container(widgets=[self._find, self._prev_hit, self._next_hit],
                              layout="horizontal", labels=False)
         super().__init__(
-            widgets=[self._status, self._jump, nav_row, self._show_sbs, self._show_masks,
+            widgets=[self._status, self._jump, nav_row, self._show_sbs, self._show_masks, self._outline,
                      self._channels, self._show_channels, self._lock, self._show_well,
                      self._gene, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
@@ -1733,10 +1754,19 @@ class FieldNavigator(Container):
             for ly in label_layers:
                 ly.visible = value
 
+    def _toggle_outline(self, value):
+        """Outline masks (#55): restyle every Labels layer now; _add_labels picks
+        the setting up for masks built later."""
+        global _MASK_OUTLINE
+        _MASK_OUTLINE = bool(value)
+        for ly in self._viewer.layers:
+            if type(ly).__name__ == "Labels":
+                _style_mask(ly)
+
     @property
     def _per_field(self):
         return (self._jump, self._prev, self._next, self._load, self._show_sbs,
-                self._show_masks, self._channels, self._show_channels, self._lock)
+                self._show_masks, self._outline, self._channels, self._show_channels, self._lock)
 
     def _set_well_checkbox_quietly(self, value):
         """Flip the Whole well box without firing _toggle_well."""
