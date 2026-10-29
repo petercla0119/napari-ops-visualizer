@@ -158,7 +158,7 @@ def test_field_navigator_wires_the_gene_query_and_keeps_it_out_of_per_field():
     src = inspect.getsource(sv.FieldNavigator)
     assert "self._find.clicked.connect(self._find_gene)" in src
     assert "self._next_hit.clicked.connect(self._go_next_hit)" in src
-    assert "self._gene, self._find, self._next_hit" in src        # in the dock
+    assert "self._gene, self._find, self._prev_hit, self._next_hit" in src        # in the dock (#59)
     per_field = inspect.getsource(sv.FieldNavigator._per_field.fget)
     assert "_gene" not in per_field and "_find" not in per_field  # usable from field mode
     assert re.search(r"self\._labels\s*=", src) is None             # magicgui reserved name

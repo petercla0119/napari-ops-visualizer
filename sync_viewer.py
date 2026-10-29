@@ -1609,13 +1609,14 @@ class FieldNavigator(Container):
         self._show_well = CheckBox(text="Whole well", value=False)
         self._well_names: list[str] = []
         # Gene query (issue #6): type a symbol → every matched cell of that gene
-        # ringed on the well mosaic + a count; "Next hit" steps the camera through
-        # them. Works from either mode (Find switches Whole well on). ponytail: a
+        # ringed on the well mosaic + a count; Previous / Next step the camera
+        # through them (#59). Works from either mode (Find switches Whole well on). ponytail: a
         # LineEdit (+ a lazy Qt completer over the genes present), not a 19,697-item
         # ComboBox — see the field-combo note above.
         self._gene = LineEdit(label="Gene")
         self._find = PushButton(text="Find gene")
-        self._next_hit = PushButton(text="Next hit ▶", enabled=False)
+        self._prev_hit = PushButton(text="◀ Previous", enabled=False)
+        self._next_hit = PushButton(text="Next ▶", enabled=False)
         self._gene_hits = None        # gene_hits() frame, sorted; None = no query (#33)
         self._gene_rows = None        # the matching merge rows (well ring layer input)
         self._gene_name = ""
@@ -1631,6 +1632,7 @@ class FieldNavigator(Container):
         self._lock.changed.connect(self._toggle_lock)
         self._show_well.changed.connect(self._toggle_well)
         self._find.clicked.connect(self._find_gene)
+        self._prev_hit.clicked.connect(self._go_prev_hit)
         self._next_hit.clicked.connect(self._go_next_hit)
 
         # #45: a narrow dock. Buttons share rows, labels are short, the channel
@@ -1638,12 +1640,12 @@ class FieldNavigator(Container):
         # maximum width (set in __main__) so the canvas keeps the rest.
         nav_row = Container(widgets=[self._prev, self._next, self._load],
                             layout="horizontal", labels=False)
-        gene_row = Container(widgets=[self._find, self._next_hit],
+        gene_row = Container(widgets=[self._find, self._prev_hit, self._next_hit],
                              layout="horizontal", labels=False)
         super().__init__(
             widgets=[self._status, self._jump, nav_row, self._show_sbs, self._show_masks,
                      self._channels, self._show_channels, self._lock, self._show_well,
-                     self._gene, gene_row],   # self._gene, self._find, self._next_hit in the dock
+                     self._gene, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
         )
         _compact(self, nav_row, gene_row)
@@ -1806,6 +1808,7 @@ class FieldNavigator(Container):
         self._gene_name = ""
         self._hit = -1
         self._next_hit.enabled = False
+        self._prev_hit.enabled = False
 
     def _find_gene(self):
         """Query a gene in whichever mode is on: Whole-well rings every matched
@@ -1829,12 +1832,13 @@ class FieldNavigator(Container):
             self._gene_hits, self._gene_rows = hits, rows
             self._gene_name, self._hit = gene.upper(), -1
             self._next_hit.enabled = len(hits) > 0
+            self._prev_hit.enabled = len(hits) > 0
             self._draw_gene_rings()
             n_tiles = int(hits["tile"].nunique()) if len(hits) else 0
             here = ""
             if not self._show_well.value and len(hits):
                 n_here = int((hits["tile"] == int(self._fields[self._idx])).sum())
-                here = f"; {n_here} in this tile — Next hit walks the rest"
+                here = f"; {n_here} in this tile — Next walks the rest"
             self._status.value = (f"{len(rows):,} cells for {self._gene_name} in well {WELL}"
                                   f" across {n_tiles} tiles{here}")
             print(self._status.value)
@@ -1857,13 +1861,24 @@ class FieldNavigator(Container):
         except Exception as e:
             print(f"gene rings not drawn: {e}")
 
-    def _go_next_hit(self):
-        """Step to the next hit of the current query, in either mode."""
+    def _step_hit(self, delta):
+        """Move the current hit by ``delta`` with wrap-around, then show it (#59)."""
         n = 0 if self._gene_hits is None else len(self._gene_hits)
         if not n:
             return
-        self._hit = (self._hit + 1) % n
+        if self._hit < 0:   # nothing shown yet: Next starts at the first hit, Previous at the last
+            self._hit = 0 if delta > 0 else n - 1
+        else:
+            self._hit = (self._hit + delta) % n
         self._show_hit()
+
+    def _go_next_hit(self):
+        """Step to the next hit of the current query, in either mode."""
+        self._step_hit(+1)
+
+    def _go_prev_hit(self):
+        """Step to the previous hit; from the start it wraps to the last (#59)."""
+        self._step_hit(-1)
 
     def _show_hit(self):
         """Bring the current hit into view: camera on the mosaic in Whole-well
