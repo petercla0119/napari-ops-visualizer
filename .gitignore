@@ -17,3 +17,6 @@ __MACOSX/
 .DS_Store
 __pycache__/
 *.pyc
+
+# Sphinx build output
+docs/_build/
