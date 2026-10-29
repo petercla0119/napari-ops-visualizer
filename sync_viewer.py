@@ -1347,13 +1347,17 @@ def _quiet_selection(viewer: napari.Viewer):
     with blocker:
         yield
     # #51: inserts still set `sel.active` (silently) while blocked. napari's
-    # layer-controls panel only switches on the `active` *event*, and re-assigning
+    # layer-controls panel only switches on a selection *event*, and re-assigning
     # the same layer is a no-op (the setter returns early when unchanged) — so the
     # panel stayed on a stale/removed layer's controls and the contrast slider
-    # looked dead. Fire the event once for the layer we ended up on.
+    # looked dead. Fire the events once for the layer we ended up on. Which event
+    # the panel listens to depends on the napari version: 0.6 (local env) wires it
+    # to `active`, 0.9 (the VM image) to `changed` → `_populate()`. Emit both.
     if sel.active is not before:
         with contextlib.suppress(Exception):
             sel.events.active(value=sel.active)
+        with contextlib.suppress(Exception):
+            sel.events.changed(added=set(), removed=set())
 
 
 def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
