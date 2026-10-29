@@ -162,3 +162,46 @@ def test_picking_a_channel_turns_the_overlay_on_and_reports_it():
     sel = inspect.getsource(sv.FieldNavigator._on_channel_select)
     assert "self._show_channels.value = True" in sel and "return" in sel
     assert "Overlay: " in inspect.getsource(sv.FieldNavigator._rebuild_overlay)
+
+
+# ── #51: controls panel must follow the layer added under _quiet_selection ──
+def _real_layerlist():
+    from napari.components import LayerList
+    from napari.layers import Image
+    import numpy as np
+    return LayerList(), lambda n: Image(np.zeros((4, 4), dtype="uint8"), name=n)
+
+
+def test_quiet_selection_emits_active_once_after_block():
+    import types
+    layers, img = _real_layerlist()
+    viewer = types.SimpleNamespace(layers=layers)
+    seen = []
+    layers.selection.events.active.connect(lambda e: seen.append(e.value))
+    with sv._quiet_selection(viewer):
+        a, b = img("A"), img("B")
+        layers.append(a)
+        layers.append(b)
+        assert seen == []                 # cascade suppressed during the adds
+    assert seen == [b]                    # exactly one event, for the final active layer
+    assert layers.selection.active is b
+
+
+def test_quiet_selection_silent_when_nothing_changed():
+    import types
+    layers, img = _real_layerlist()
+    layers.append(img("A"))
+    viewer = types.SimpleNamespace(layers=layers)
+    seen = []
+    layers.selection.events.active.connect(lambda e: seen.append(e.value))
+    with sv._quiet_selection(viewer):
+        pass
+    assert seen == []
+
+
+def test_quiet_selection_falls_back_without_a_selection_api():
+    import types
+    viewer = types.SimpleNamespace(layers=[])  # test stubs have no .selection
+    with sv._quiet_selection(viewer):
+        viewer.layers.append("x")
+    assert viewer.layers == ["x"]

@@ -1333,19 +1333,27 @@ def _quiet_selection(viewer: napari.Viewer):
     Each layer insertion auto-selects the new layer, which fires a selection-
     change cascade (restyle viewer buttons, rebuild+show the layer-controls
     widget). Under the software/xpra backend that Qt work dominates load and is
-    O(n) per insert. Blocking selection events during the add collapses it; we
-    select the top layer once afterwards so the controls panel still populates.
+    O(n) per insert. Blocking selection events during the add collapses it; one
+    `active` event afterwards brings the controls panel up to date (#51).
     Defensive: if the napari events API differs, fall back to no blocking.
     """
     try:
-        blocker = viewer.layers.selection.events.blocker_all()
+        sel = viewer.layers.selection
+        blocker = sel.events.blocker_all()
     except Exception:
-        blocker = None
-    if blocker is None:
         yield
         return
+    before = sel.active
     with blocker:
         yield
+    # #51: inserts still set `sel.active` (silently) while blocked. napari's
+    # layer-controls panel only switches on the `active` *event*, and re-assigning
+    # the same layer is a no-op (the setter returns early when unchanged) — so the
+    # panel stayed on a stale/removed layer's controls and the contrast slider
+    # looked dead. Fire the event once for the layer we ended up on.
+    if sel.active is not before:
+        with contextlib.suppress(Exception):
+            sel.events.active(value=sel.active)
 
 
 def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
@@ -1375,9 +1383,6 @@ def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
                                affine=sbs_registration(field, site))
             if containers is not None and c is not None:
                 containers["SBS"] = c
-    if len(viewer.layers):
-        with contextlib.suppress(Exception):
-            viewer.layers.selection.active = viewer.layers[-1]
     viewer.reset_view()
     print(f"Loaded field {field}")
 
