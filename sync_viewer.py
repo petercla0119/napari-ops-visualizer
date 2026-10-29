@@ -1866,7 +1866,10 @@ class FieldNavigator(Container):
         n = 0 if self._gene_hits is None else len(self._gene_hits)
         if not n:
             return
-        self._hit = (self._hit + delta) % n
+        if self._hit < 0:   # nothing shown yet: Next starts at the first hit, Previous at the last
+            self._hit = 0 if delta > 0 else n - 1
+        else:
+            self._hit = (self._hit + delta) % n
         self._show_hit()
 
     def _go_next_hit(self):
