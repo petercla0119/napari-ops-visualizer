@@ -4,6 +4,8 @@ What is open against the documented commit, and what the original README promise
 
 ## Open issues
 
+- [#59](https://github.com/petercla0119/napari-ops-visualizer/issues/59) Gene navigation: add a `Previous` button and rename `Next hit ▶` to `Next`.
+- [#58](https://github.com/petercla0119/napari-ops-visualizer/issues/58) napari 0.9 `viewer.camera is deprecated` warning pops up on every camera jump (Next hit, click-to-jump, whole-well). Eight `viewer.camera` uses to move to `viewer.scene.camera`.
 - [#55](https://github.com/petercla0119/napari-ops-visualizer/issues/55) Segmentation masks: toggle between filled overlay and outline (contour). A one-checkbox change in the mask toggle.
 - [#54](https://github.com/petercla0119/napari-ops-visualizer/issues/54) Setting for which layers a Field Navigator toggle shows by default. `Show masks` currently adds three visible layers and hides the image.
 - [#53](https://github.com/petercla0119/napari-ops-visualizer/issues/53) Field Navigator channel names from the brieflow config (biological marker), not a hardcoded launcher list. Today the names come from `PHE_CHANNEL_LABELS` in the launcher.

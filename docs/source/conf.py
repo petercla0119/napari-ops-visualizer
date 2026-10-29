@@ -26,7 +26,9 @@ version = _git("rev-parse", "--short", "HEAD")
 extensions = ["myst_parser"]
 myst_enable_extensions = ["colon_fence", "substitution"]
 myst_heading_anchors = 3   # cross-page #anchors (chapter 3 -> chapter 2 Cheaha section)
-myst_substitutions = {"release": release, "documented_commit": DOCUMENTED_COMMIT}
+# Backticks live here, not in index.md: MyST does not expand {{ }} inside an
+# inline-code span, so wrapping the placeholder in the page renders it literally.
+myst_substitutions = {"release": f"`{release}`", "documented_commit": f"`{DOCUMENTED_COMMIT}`"}
 source_suffix = {".md": "markdown"}
 root_doc = "index"
 exclude_patterns = ["_build"]
