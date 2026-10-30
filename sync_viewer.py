@@ -1193,6 +1193,17 @@ class _ViewportPoints:
                            f"(sample; zoom in for every cell)")
 
 
+def gene_suggestions(genes, text, limit=8):
+    """Gene symbols starting with `text` (case-insensitive), sorted, at most
+    `limit`; empty/blank text -> []. Prefix-only on purpose (#74): the list is
+    the suggestion dropdown under the Gene box, filled as the user types."""
+    q = (text or "").strip().lower()
+    if not q:
+        return []
+    out = sorted(g for g in genes if str(g).lower().startswith(q))
+    return out[:limit]
+
+
 def gene_matches(df, gene):
     """Rows of the well table whose PHE gene call (`gene_symbol_0`) is `gene`,
     case-insensitive, whitespace-trimmed. Empty/None gene → empty frame."""
@@ -1580,6 +1591,7 @@ def _warm_qt(app=None) -> bool:
 # the default font; the status label wraps. Tune here.
 _DOCK_WIDTH = 260
 _CHANNEL_LIST_ROWS = 4   # visible rows of the channel picker before it scrolls
+_GENE_LIST_ROWS = 6      # visible rows of the gene suggestion list (#74)
 
 
 def _compact(nav, *rows):
@@ -1592,9 +1604,10 @@ def _compact(nav, *rows):
             lay.setContentsMargins(4, 2, 4, 2)
             lay.setSpacing(2)
         nav._status.native.setWordWrap(True)
-        lst = nav._channels.native
-        row_h = lst.sizeHintForRow(0) if lst.count() else 18
-        lst.setMaximumHeight(max(row_h, 18) * _CHANNEL_LIST_ROWS + 6)
+        for w, rows in ((nav._channels, _CHANNEL_LIST_ROWS), (nav._gene_list, _GENE_LIST_ROWS)):
+            lst = w.native
+            row_h = lst.sizeHintForRow(0) if lst.count() else 18
+            lst.setMaximumHeight(max(row_h, 18) * rows + 6)
         nav.native.setMaximumWidth(_DOCK_WIDTH)
     except Exception as e:
         print(f"compact dock skipped: {e}")
@@ -1667,6 +1680,14 @@ class FieldNavigator(Container):
         # LineEdit (+ a lazy Qt completer over the genes present), not a 19,697-item
         # ComboBox — see the field-combo note above.
         self._gene = LineEdit(label="Gene")
+        # #74: suggestions as a list *in the dock* (a Select right under the box),
+        # not a Qt completer popup — that popup is a separate top-level window that
+        # the browser-side xpra client did not show. Filled as the user types
+        # (prefix match over the genes present in the well), hidden when empty.
+        self._gene_list = Select(choices=[], label="", visible=False,
+                                 tooltip="Genes matching what you typed — click one")
+        self._genes = None                 # sorted gene symbols of the well, read on first keystroke
+        self._gene_events_off = False      # guard so picking a row does not re-filter
         self._find = PushButton(text="Find gene")
         self._prev_hit = PushButton(text="◀ Previous", enabled=False)
         self._next_hit = PushButton(text="Next ▶", enabled=False)
@@ -1686,6 +1707,8 @@ class FieldNavigator(Container):
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
         self._lock.changed.connect(self._toggle_lock)
         self._show_well.changed.connect(self._toggle_well)
+        self._gene.changed.connect(self._on_gene_text)
+        self._gene_list.changed.connect(self._pick_gene)
         self._find.clicked.connect(self._find_gene)
         self._prev_hit.clicked.connect(self._go_prev_hit)
         self._next_hit.clicked.connect(self._go_next_hit)
@@ -1700,7 +1723,7 @@ class FieldNavigator(Container):
         super().__init__(
             widgets=[self._status, self._jump, nav_row, self._show_phe, self._show_sbs, self._show_masks, self._outline,
                      self._channels, self._show_channels, self._lock, self._show_well,
-                     self._gene, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
+                     self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
         )
         _compact(self, nav_row, gene_row)
@@ -1897,6 +1920,38 @@ class FieldNavigator(Container):
         self._next_hit.enabled = False
         self._prev_hit.enabled = False
 
+    def _gene_names(self):
+        """Sorted gene symbols present in the well, read once from the merge
+        table on the first keystroke (same cached 6-column frame the query uses)."""
+        if self._genes is None:
+            try:
+                table = _well_table(MERGE_PARQUET)
+                self._genes = sorted(str(g) for g in table["gene_symbol_0"].dropna().unique())
+            except Exception as e:
+                print(f"gene suggestions unavailable: {e}")
+                self._genes = []
+        return self._genes
+
+    def _on_gene_text(self, text):
+        """Gene box edited: show the prefix matches in the list under it (#74)."""
+        if self._gene_events_off:
+            return
+        matches = gene_suggestions(self._gene_names(), str(text or ""))
+        self._gene_list.choices = matches
+        self._gene_list.visible = bool(matches)
+
+    def _pick_gene(self, value):
+        """A suggestion row was clicked: put it in the box and hide the list."""
+        picks = list(value) if isinstance(value, (list, tuple)) else ([value] if value else [])
+        if not picks:
+            return
+        self._gene_events_off = True
+        try:
+            self._gene.value = str(picks[0])
+        finally:
+            self._gene_events_off = False
+        self._gene_list.visible = False
+
     def _find_gene(self):
         """Query a gene in whichever mode is on: Whole-well rings every matched
         cell on the mosaic; tile mode rings the cells in the loaded tile and Next
@@ -1909,7 +1964,7 @@ class FieldNavigator(Container):
                 self._status.value = "Gene query cleared"
                 return
             table = _well_table(MERGE_PARQUET)
-            self._install_gene_completer(table)
+            self._gene_list.visible = False      # the query is running; tidy the dock
             try:   # canvas positions need the well image + placement; optional in tile mode
                 placement, canvas = _placement_for(PLACEMENT_PARQUET), _canvas_for(WELL_IMAGE_ZARR)
             except Exception as e:
@@ -1994,31 +2049,6 @@ class FieldNavigator(Container):
             where = f"cell ({target[2]:.0f}, {target[3]:.0f})"
         self._status.value = (f"hit {self._hit + 1}/{n}  ({self._gene_name})  tile {tile}  {where}"
                               f"  — {n:,} in well {WELL}")
-
-    def _install_gene_completer(self, table):
-        """Once: a case-insensitive, prefix-matching *inline* completer over the
-        genes present in the well (lazy Qt model — no startup cost, unlike a
-        populated ComboBox). Inline, not a popup (#74): the QCompleter popup is a
-        separate top-level window that the browser-side xpra client did not show,
-        while inline completion is drawn inside the QLineEdit itself. Inline mode
-        can only complete a prefix, so the filter is MatchStartsWith; Tab/Enter
-        accepts the suggestion. Enhancement only: any failure leaves the plain
-        text field."""
-        if getattr(self, "_gene_completer", None) is not None:
-            return
-        try:
-            from qtpy.QtCore import Qt
-            from qtpy.QtWidgets import QCompleter
-            genes = sorted(str(g) for g in table["gene_symbol_0"].dropna().unique())
-            comp = QCompleter(genes, self._gene.native)
-            comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-            comp.setFilterMode(Qt.MatchFlag.MatchStartsWith)
-            comp.setCompletionMode(QCompleter.CompletionMode.InlineCompletion)
-            self._gene.native.setCompleter(comp)
-            self._gene_completer = comp
-        except Exception as e:
-            print(f"gene completer skipped: {e}")
-            self._gene_completer = False
 
     def _on_channel_select(self, value):
         """Picker selection changed: cap to CAP (with a visible warning) and rebuild."""
