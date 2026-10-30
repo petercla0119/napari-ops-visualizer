@@ -36,7 +36,7 @@ import ngio
 import numpy as np
 import pyarrow.dataset as ds
 from ngio.utils import NgioFileNotFoundError
-from magicgui.widgets import CheckBox, Container, Label, LineEdit, PushButton, Select
+from magicgui.widgets import CheckBox, Container, Label, LineEdit, PushButton, RadioButtons, Select
 
 # ── paths ──────────────────────────────────────────────────────────────────────
 # ponytail: env-overridable default instead of a config framework — YAGNI until a
@@ -310,6 +310,34 @@ def _channel_display(zarr_root, field_url, n):
 # ── layer loading ─────────────────────────────────────────────────────────────
 _PALETTE = ["blue", "green", "red", "magenta", "yellow", "cyan", "orange", "purple"]
 
+# ── stacked sliders (#88) ─────────────────────────────────────────────────────
+# napari has ONE dims model. It broadcasts a layer over *leading* dims the layer
+# lacks, but not over length-1 dims. So in tile mode the SBS image is 4-D
+# (cycle, base, y, x) and the PHE image 5-D (channel, 1, 1, y, x) whose two
+# singleton axes are stretched by _BROADCAST_SCALE: any cycle/base slider value
+# divided by the scale rounds to PHE index 0, so PHE stays visible everywhere
+# while its own slider (axis 0) stays independent. 2-D layers (points, masks,
+# channel overlays) broadcast everywhere by themselves. Verified in-image on
+# napari 0.9 (2026-10-30). Whole-well mode keeps its (c, y, x) mosaic.
+_BROADCAST_SCALE = 1000
+
+
+def _parse_base_order(value) -> list[str]:
+    """SBS base-channel order along the stack's `z` axis. Default = brieflow's
+    `extract_bases(bases="GTAC")` with DAPI as channel 0 → DAPI, G, T, A, C;
+    `SBS_BASE_ORDER` overrides (comma list)."""
+    v = (value or "").strip()
+    return [s.strip() for s in v.split(",") if s.strip()] if v else ["DAPI", "G", "T", "A", "C"]
+
+
+SBS_BASE_ORDER = _parse_base_order(os.environ.get("SBS_BASE_ORDER"))
+
+
+def _tile_axis_labels() -> tuple:
+    """Slider labels for tile mode: PHE channel on top, then SBS cycle, then
+    SBS base with the base order spelled out."""
+    return ("PHE ch", "SBS cycle", "SBS base " + "·".join(SBS_BASE_ORDER), "y", "x")
+
 
 def _index_kind(tag_kind) -> str:
     """PHE fields are brieflow *tiles*, SBS fields are *sites* (#67)."""
@@ -355,17 +383,24 @@ def _contrast_limits(data):
     return [lo, hi]
 
 
-def _pyramid_arrays(container) -> list:
-    """One lazy (c, y, x) dask array per pyramid level, finest first.
+def _pyramid_arrays(container, kind=None) -> list:
+    """One lazy dask array per pyramid level, finest first, shaped for the
+    stacked-slider layout (#88):
 
-    Fields are stored (t, c, z, y, x); the positions-rendered well mosaic is
-    (c, y, x). Squeeze both to (c, y, x) so one multiscale `add_image` path
-    serves per-field and whole-well views alike.
+    - ``kind="PHE"``: field (t, c, z, y, x) → (c, 1, 1, y, x) — channel axis first,
+      two singleton axes that `_add_store` stretches so PHE broadcasts over the
+      SBS sliders.
+    - ``kind="SBS"``: field (t, c, z, y, x) → (c, z, y, x) = (cycle, base, y, x).
+    - default (whole-well mosaic and anything else): squeeze to (c, y, x) as before.
     """
     out = []
     for path in container.level_paths:
         arr = container.get_image(path=path).get_array(mode="dask")
-        if arr.ndim == 5:
+        if kind == "SBS" and arr.ndim == 5:
+            arr = arr[0]                                  # (cycle, base, y, x)
+        elif kind == "PHE" and arr.ndim == 5:
+            arr = arr[0, :, 0, :, :][:, None, None, :, :]  # (c, 1, 1, y, x)
+        elif arr.ndim == 5:
             arr = arr[0, :, 0, :, :]
         elif arr.ndim == 4:
             arr = arr[:, 0, :, :]
@@ -471,9 +506,15 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=
     falls back to exactly the old single-array behavior (no regression).
     """
     container = well.get_image(field)          # OmeZarrContainer for this field
-    # One lazy (c,y,x) dask array per pyramid level, finest→coarsest.
-    pyramids = _pyramid_arrays(container)
+    # One lazy dask array per pyramid level, finest→coarsest, shaped per kind (#88).
+    kind = "SBS" if str(tag).upper().startswith("SBS") else "PHE"
+    pyramids = _pyramid_arrays(container, kind=kind)
     multiscale = len(pyramids) > 1
+    extra = {}
+    if kind == "PHE":
+        # stretch the two singleton (cycle, base) axes so PHE shows at every
+        # SBS slider position; its own channel axis keeps scale 1
+        extra["scale"] = (1, _BROADCAST_SCALE, _BROADCAST_SCALE, 1, 1)
     viewer.add_image(
         pyramids if multiscale else pyramids[0],
         name=_layer_name(tag, field),
@@ -484,6 +525,7 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=
         # coarsest level = smallest read for the contrast window
         contrast_limits=_contrast_limits(pyramids[-1]),
         affine=_affine_for_ndim(affine, pyramids[0].ndim),   # #32: SBS onto the PHE frame
+        **extra,
     )
     return container
 
@@ -1546,6 +1588,8 @@ def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
                                affine=sbs_registration(field, site))
             if containers is not None and c is not None:
                 containers["SBS"] = c
+    with contextlib.suppress(Exception):
+        viewer.dims.axis_labels = _tile_axis_labels()     # #88: name the stacked sliders
     viewer.reset_view()
     print(f"Loaded field {field}")
 
@@ -1671,6 +1715,10 @@ class FieldNavigator(Container):
         self._show_phe = CheckBox(text="Show PHE", value=True,
                                   tooltip="Show or hide the phenotype image layers of this field")
         self._show_sbs = CheckBox(text="Show SBS cycles", value=False)
+        # View (#88): one control for the common cases; drives the two toggles above.
+        self._view = RadioButtons(choices=["PHE", "SBS", "Both"], value="PHE", orientation="horizontal",
+                                  label="View", tooltip="Show the phenotype image, the SBS cycle stack, or both")
+        self._view_events_off = False
         self._show_masks = CheckBox(text="Show masks", value=False)
         # Outline masks (#55): contours instead of filled regions so the marker
         # signal inside each cell stays visible. Applies to masks built later too.
@@ -1722,6 +1770,7 @@ class FieldNavigator(Container):
         self._load.clicked.connect(self._go_load)
         self._show_phe.changed.connect(self._toggle_phe)
         self._show_sbs.changed.connect(self._toggle_sbs)
+        self._view.changed.connect(self._set_view)
         self._show_masks.changed.connect(self._toggle_masks)
         self._outline.changed.connect(self._toggle_outline)
         self._channels.changed.connect(self._on_channel_select)
@@ -1742,7 +1791,7 @@ class FieldNavigator(Container):
         gene_row = Container(widgets=[self._find, self._prev_hit, self._next_hit],
                              layout="horizontal", labels=False)
         super().__init__(
-            widgets=[self._status, self._jump, nav_row, self._show_phe, self._show_sbs, self._show_masks, self._outline,
+            widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_sbs, self._show_masks, self._outline,
                      self._channels, self._show_channels, self._lock, self._show_well,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
@@ -1781,6 +1830,29 @@ class FieldNavigator(Container):
         self._idx = (self._idx + 1) % len(self._fields)
         self._update_status()
 
+    def _set_view(self, value):
+        """View radio (#88): PHE / SBS / Both → the two existing toggles."""
+        if self._view_events_off:
+            return
+        want_phe = value in ("PHE", "Both")
+        want_sbs = value in ("SBS", "Both")
+        if bool(self._show_phe.value) != want_phe:
+            self._show_phe.value = want_phe
+        if bool(self._show_sbs.value) != want_sbs:
+            self._show_sbs.value = want_sbs
+
+    def _sync_view_radio(self):
+        """Keep the radio honest when a toggle is clicked directly."""
+        phe, sbs = bool(self._show_phe.value), bool(self._show_sbs.value)
+        state = "Both" if (phe and sbs) else ("SBS" if sbs else "PHE")
+        self._view_events_off = True
+        try:
+            with contextlib.suppress(Exception):
+                if self._view.value != state:
+                    self._view.value = state
+        finally:
+            self._view_events_off = False
+
     def _phe_image_names(self):
         """Names of the current field's PHE image layers: the single-slider layer
         plus the channel-overlay layers. Points, masks and SBS are not included."""
@@ -1792,6 +1864,8 @@ class FieldNavigator(Container):
         for ly in self._viewer.layers:
             if getattr(ly, "name", "") in names:
                 ly.visible = bool(value)
+        with contextlib.suppress(Exception):
+            self._sync_view_radio()
 
     def _set_phe_checkbox_quietly(self, value):
         """Flip the Show PHE box without firing _toggle_phe (a load rebuilds the
@@ -1829,6 +1903,8 @@ class FieldNavigator(Container):
             for ly in self._viewer.layers:
                 if ly.name.startswith("SBS "):
                     ly.visible = value
+        with contextlib.suppress(Exception):
+            self._sync_view_radio()
 
     def _toggle_masks(self, value):
         """Reveal segmentation masks: build them on first show, then flip visibility.
@@ -1866,7 +1942,7 @@ class FieldNavigator(Container):
 
     @property
     def _per_field(self):
-        return (self._jump, self._prev, self._next, self._load, self._show_phe, self._show_sbs,
+        return (self._jump, self._prev, self._next, self._load, self._view, self._show_phe, self._show_sbs,
                 self._show_masks, self._outline, self._channels, self._show_channels, self._lock)
 
     def _set_well_checkbox_quietly(self, value):
