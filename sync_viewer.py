@@ -1996,9 +1996,14 @@ class FieldNavigator(Container):
                               f"  — {n:,} in well {WELL}")
 
     def _install_gene_completer(self, table):
-        """Once: a case-insensitive contains-match popup over the genes present in
-        the well (lazy Qt model — no startup cost, unlike a populated ComboBox).
-        Enhancement only: any failure leaves the plain text field."""
+        """Once: a case-insensitive, prefix-matching *inline* completer over the
+        genes present in the well (lazy Qt model — no startup cost, unlike a
+        populated ComboBox). Inline, not a popup (#74): the QCompleter popup is a
+        separate top-level window that the browser-side xpra client did not show,
+        while inline completion is drawn inside the QLineEdit itself. Inline mode
+        can only complete a prefix, so the filter is MatchStartsWith; Tab/Enter
+        accepts the suggestion. Enhancement only: any failure leaves the plain
+        text field."""
         if getattr(self, "_gene_completer", None) is not None:
             return
         try:
@@ -2006,8 +2011,9 @@ class FieldNavigator(Container):
             from qtpy.QtWidgets import QCompleter
             genes = sorted(str(g) for g in table["gene_symbol_0"].dropna().unique())
             comp = QCompleter(genes, self._gene.native)
-            comp.setCaseSensitivity(Qt.CaseInsensitive)
-            comp.setFilterMode(Qt.MatchContains)
+            comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+            comp.setFilterMode(Qt.MatchFlag.MatchStartsWith)
+            comp.setCompletionMode(QCompleter.CompletionMode.InlineCompletion)
             self._gene.native.setCompleter(comp)
             self._gene_completer = comp
         except Exception as e:
