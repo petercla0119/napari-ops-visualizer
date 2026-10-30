@@ -1631,6 +1631,11 @@ class FieldNavigator(Container):
         # Default: minimal view (pheno image + gene overlay). Masks and the SBS
         # cycle stack are heavy per-layer builds, so they're off by default and
         # built lazily on first toggle.
+        # Show PHE (#69): hide/show the phenotype image layers of the current field
+        # (the single-slider `PHE [field]` layer and any channel-overlay layers)
+        # without hunting through napari's layer list. Resets to checked on load.
+        self._show_phe = CheckBox(text="Show PHE", value=True,
+                                  tooltip="Show or hide the phenotype image layers of this field")
         self._show_sbs = CheckBox(text="Show SBS cycles", value=False)
         self._show_masks = CheckBox(text="Show masks", value=False)
         # Outline masks (#55): contours instead of filled regions so the marker
@@ -1673,6 +1678,7 @@ class FieldNavigator(Container):
         self._prev.clicked.connect(self._go_prev)
         self._next.clicked.connect(self._go_next)
         self._load.clicked.connect(self._go_load)
+        self._show_phe.changed.connect(self._toggle_phe)
         self._show_sbs.changed.connect(self._toggle_sbs)
         self._show_masks.changed.connect(self._toggle_masks)
         self._outline.changed.connect(self._toggle_outline)
@@ -1692,7 +1698,7 @@ class FieldNavigator(Container):
         gene_row = Container(widgets=[self._find, self._prev_hit, self._next_hit],
                              layout="horizontal", labels=False)
         super().__init__(
-            widgets=[self._status, self._jump, nav_row, self._show_sbs, self._show_masks, self._outline,
+            widgets=[self._status, self._jump, nav_row, self._show_phe, self._show_sbs, self._show_masks, self._outline,
                      self._channels, self._show_channels, self._lock, self._show_well,
                      self._gene, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
@@ -1730,6 +1736,27 @@ class FieldNavigator(Container):
     def _go_next(self):
         self._idx = (self._idx + 1) % len(self._fields)
         self._update_status()
+
+    def _phe_image_names(self):
+        """Names of the current field's PHE image layers: the single-slider layer
+        plus the channel-overlay layers. Points, masks and SBS are not included."""
+        return {f"PHE [{self._fields[self._idx]}]", *self._overlay_names}
+
+    def _toggle_phe(self, value):
+        """Show PHE (#69): flip visibility of the PHE image layers only."""
+        names = self._phe_image_names()
+        for ly in self._viewer.layers:
+            if getattr(ly, "name", "") in names:
+                ly.visible = bool(value)
+
+    def _set_phe_checkbox_quietly(self, value):
+        """Flip the Show PHE box without firing _toggle_phe (a load rebuilds the
+        layers visible, so the box just has to agree)."""
+        with contextlib.suppress(Exception):
+            self._show_phe.changed.disconnect(self._toggle_phe)
+        self._show_phe.value = value
+        with contextlib.suppress(Exception):
+            self._show_phe.changed.connect(self._toggle_phe)
 
     def _toggle_sbs(self, value):
         """Reveal SBS cycles: build them on first show, then just flip visibility.
@@ -1795,7 +1822,7 @@ class FieldNavigator(Container):
 
     @property
     def _per_field(self):
-        return (self._jump, self._prev, self._next, self._load, self._show_sbs,
+        return (self._jump, self._prev, self._next, self._load, self._show_phe, self._show_sbs,
                 self._show_masks, self._outline, self._channels, self._show_channels, self._lock)
 
     def _set_well_checkbox_quietly(self, value):
@@ -2085,6 +2112,7 @@ class FieldNavigator(Container):
         # Layers were cleared too, so re-apply the remembered channel overlay.
         self._overlay_names = []
         self._rebuild_overlay()
+        self._set_phe_checkbox_quietly(True)   # #69: a fresh field is visible again
         self._draw_gene_rings()   # #33: an active gene query follows the field
 
 
