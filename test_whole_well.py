@@ -184,7 +184,7 @@ class _FakeViewer:
 
 def test_show_whole_well_builds_one_image_and_one_points_layer(monkeypatch):
     viewer = _FakeViewer()
-    viewer.layers.append(_FakeLayer("PHE [22]"))  # a field view to be replaced
+    viewer.layers.append(_FakeLayer("PHE [tile 22]"))  # a field view to be replaced
     container = _FakeContainer([da.zeros((1, 400, 300)), da.zeros((1, 200, 150))])
     monkeypatch.setattr(sv, "_open_well_image", lambda url: (container, CANVAS))
     monkeypatch.setattr(sv, "_well_points_full", lambda *a, **k: (np.array([[1.0, 2.0], [3.0, 4.0]]), {"gene": np.array(["A", "B"]), "cell_barcode_0": np.array(["x", "y"]), "distance": np.array([0.1, 0.2])}, np.ones((2, 4), np.float32)))
@@ -202,10 +202,10 @@ def test_show_whole_well_builds_one_image_and_one_points_layer(monkeypatch):
 
 def test_show_whole_well_without_store_changes_nothing(monkeypatch):
     viewer = _FakeViewer()
-    viewer.layers.append(_FakeLayer("PHE [22]"))
+    viewer.layers.append(_FakeLayer("PHE [tile 22]"))
     monkeypatch.setattr(sv, "_open_well_image", lambda url: None)
     names, status = sv._show_whole_well(viewer, "gs://x/none.zarr", "m", "p")
-    assert names == [] and [ly.name for ly in viewer.layers] == ["PHE [22]"]
+    assert names == [] and [ly.name for ly in viewer.layers] == ["PHE [tile 22]"]
     assert "no well image" in status.lower()
 
 

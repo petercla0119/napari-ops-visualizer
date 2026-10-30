@@ -197,13 +197,13 @@ def test_hit_target_per_mode():
 def test_tile_gene_layer_rings_only_the_loaded_tile():
     import pandas as pd
     viewer = _FakeViewer()
-    viewer.layers.append(_FakeLayer(np.empty((0, 2)), {"name": "PHE [7]"}))
+    viewer.layers.append(_FakeLayer(np.empty((0, 2)), {"name": "PHE [tile 7]"}))
     hits = pd.DataFrame({"tile": [5, 7, 7], "i_0": [1.0, 2.0, 3.0], "j_0": [1.0, 2.0, 3.0]})
     assert sv._add_tile_gene_layer(viewer, "tp53", hits, "7") == 2
-    assert [ly.name for ly in viewer.layers] == ["PHE [7]", "gene TP53 [7]"]
+    assert [ly.name for ly in viewer.layers] == ["PHE [tile 7]", "gene TP53 [tile 7]"]
     assert len(viewer.layers[1].coords) == 2 and viewer.layers[1].kw["symbol"] == "cross"
     assert sv._add_tile_gene_layer(viewer, "tp53", hits, "9") == 0       # replaces, draws nothing
-    assert [ly.name for ly in viewer.layers] == ["PHE [7]"]
+    assert [ly.name for ly in viewer.layers] == ["PHE [tile 7]"]
 
 
 def test_tile_gene_cross_follows_the_size_slider():

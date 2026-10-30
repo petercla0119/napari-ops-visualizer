@@ -160,7 +160,7 @@ def test_add_points_uses_module_point_size(tmp_path, monkeypatch):
     monkeypatch.setattr(sv, "_POINT_SIZE", 25)
     viewer = _RecordingViewer()
     sv._add_points(viewer, "0", "SBS")  # site 0 -> two points
-    assert viewer.layers["SBS matches [0]"].size == 25
+    assert viewer.layers["SBS matches [site 0]"].size == 25
 
 
 def test_slider_resizes_all_points_and_persists(tmp_path, monkeypatch):
@@ -171,7 +171,7 @@ def test_slider_resizes_all_points_and_persists(tmp_path, monkeypatch):
     monkeypatch.setattr(sv, "_POINT_SIZE", 12)
     viewer = _RecordingViewer()
     sv._add_points(viewer, "0", "SBS")
-    ly = viewer.layers["SBS matches [0]"]
+    ly = viewer.layers["SBS matches [site 0]"]
     assert ly.size == 12
 
     ly.current_size = 40           # simulate dragging the slider
@@ -311,14 +311,14 @@ def test_load_field_wires_overlay_with_real_zarr(tmp_path, monkeypatch):
     kinds = {ly.name: ly.kind for ly in viewer.layers}
 
     # images loaded for both panels (real ngio read through _add_store)
-    assert kinds.get("SBS [0]") == "image"
-    assert kinds.get("PHE [0]") == "image"
+    assert kinds.get("SBS [site 0]") == "image"
+    assert kinds.get("PHE [tile 0]") == "image"
 
     # labels load when masks are requested (SBS carries cells + nuclei)
     assert any(ly.kind == "labels" for ly in viewer.layers)
 
     # SBS matches for site 0 -> two points at (i_1, j_1), NaN gene -> unmapped
-    sbs_pts = viewer.layers["SBS matches [0]"]
+    sbs_pts = viewer.layers["SBS matches [site 0]"]
     assert sbs_pts.kind == "points"
     assert sbs_pts.data.shape == (2, 2)
     assert sbs_pts.data.tolist() == [[10.0, 11.0], [20.0, 21.0]]
@@ -326,7 +326,7 @@ def test_load_field_wires_overlay_with_real_zarr(tmp_path, monkeypatch):
     assert sbs_pts.face_color == "gene"
 
     # PHE matches for tile 0 -> one point at (i_0, j_0)
-    phe_pts = viewer.layers["PHE matches [0]"]
+    phe_pts = viewer.layers["PHE matches [tile 0]"]
     assert phe_pts.data.tolist() == [[40.0, 41.0]]
 
 
@@ -376,7 +376,7 @@ def test_load_field_absent_field_adds_no_points(tmp_path, monkeypatch):
     sv._load_field(viewer, sbs_well, phe_well, "0")
 
     assert not any(ly.kind == "points" for ly in viewer.layers)
-    assert "PHE [0]" in viewer.layers
+    assert "PHE [tile 0]" in viewer.layers
 
 
 @pytest.mark.skipif(
@@ -394,10 +394,10 @@ def test_load_field_real_viewer(tmp_path, monkeypatch):
     viewer = napari.Viewer(show=False)
     try:
         sv._load_field(viewer, sbs_well, phe_well, "0", show_sbs=True)
-        sbs_pts = viewer.layers["SBS matches [0]"]
+        sbs_pts = viewer.layers["SBS matches [site 0]"]
         assert isinstance(sbs_pts, Points)
         assert sbs_pts.data.tolist() == [[10.0, 11.0], [20.0, 21.0]]
-        assert viewer.layers["PHE matches [0]"].data.tolist() == [[40.0, 41.0]]
+        assert viewer.layers["PHE matches [tile 0]"].data.tolist() == [[40.0, 41.0]]
     finally:
         viewer.close()
 

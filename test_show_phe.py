@@ -24,18 +24,18 @@ def _nav(names, overlay=()):
 
 
 def test_toggle_hides_and_shows_phe_image_layers_only():
-    nav = _nav(["PHE [443]", "PHE matches [443]", "PHE cells [443]", "SBS [135]", "SBS matches [135]",
-                "DAPI [443]", "MAP2 [443]"], overlay=["DAPI [443]", "MAP2 [443]"])
+    nav = _nav(["PHE [tile 443]", "PHE matches [tile 443]", "PHE cells [tile 443]", "SBS [site 135]", "SBS matches [site 135]",
+                "DAPI [tile 443]", "MAP2 [tile 443]"], overlay=["DAPI [tile 443]", "MAP2 [tile 443]"])
     nav._toggle_phe(False)
     vis = {ly.name: ly.visible for ly in nav._viewer.layers}
-    assert vis == {"PHE [443]": False, "DAPI [443]": False, "MAP2 [443]": False,
-                   "PHE matches [443]": True, "PHE cells [443]": True, "SBS [135]": True, "SBS matches [135]": True}
+    assert vis == {"PHE [tile 443]": False, "DAPI [tile 443]": False, "MAP2 [tile 443]": False,
+                   "PHE matches [tile 443]": True, "PHE cells [tile 443]": True, "SBS [site 135]": True, "SBS matches [site 135]": True}
     nav._toggle_phe(True)
     assert all(ly.visible for ly in nav._viewer.layers)
 
 
 def test_toggle_ignores_other_fields_layers():
-    nav = _nav(["PHE [443]", "PHE [100]"])
+    nav = _nav(["PHE [tile 443]", "PHE [tile 100]"])
     nav._toggle_phe(False)
     assert [ly.visible for ly in nav._viewer.layers] == [False, True]
 

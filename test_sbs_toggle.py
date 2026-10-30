@@ -33,9 +33,9 @@ def _nav(viewer, monkeypatch, masks=False):
     calls = []
     def fake_load(v, well, site, tag, visible=True, with_labels=False, affine=None):
         calls.append((site, with_labels))
-        v.layers.append(_Layer(f"SBS [{site}]")); v.layers.append(_Layer(f"SBS matches [{site}]"))
+        v.layers.append(_Layer(f"SBS [site {site}]")); v.layers.append(_Layer(f"SBS matches [site {site}]"))
         if with_labels:
-            v.layers.append(_Layer(f"SBS cells [{site}]")); v.layers.append(_Layer(f"SBS nuclei [{site}]"))
+            v.layers.append(_Layer(f"SBS cells [site {site}]")); v.layers.append(_Layer(f"SBS nuclei [site {site}]"))
         return object()
     monkeypatch.setattr(sv, "_load_modality", fake_load)
     monkeypatch.setattr(sv, "_sbs_field_for", lambda field: "135")
@@ -45,11 +45,11 @@ def _nav(viewer, monkeypatch, masks=False):
 
 
 def test_first_tick_builds_and_second_tick_only_flips_visibility(monkeypatch):
-    viewer = _Viewer(["PHE [443]"])
+    viewer = _Viewer(["PHE [tile 443]"])
     nav, calls = _nav(viewer, monkeypatch)
     nav._toggle_sbs(True)
     assert calls == [("135", False)]
-    assert [l.name for l in viewer.layers] == ["PHE [443]", "SBS [135]", "SBS matches [135]"]
+    assert [l.name for l in viewer.layers] == ["PHE [tile 443]", "SBS [site 135]", "SBS matches [site 135]"]
     nav._toggle_sbs(False)
     assert [l.visible for l in viewer.layers] == [True, False, False]
     nav._toggle_sbs(True)
@@ -58,20 +58,20 @@ def test_first_tick_builds_and_second_tick_only_flips_visibility(monkeypatch):
 
 def test_retick_rebuilds_when_the_sbs_image_was_deleted_but_masks_remain(monkeypatch):
     # Claire's path: masks on, SBS on, delete `SBS` + `SBS matches`, untick, re-tick.
-    viewer = _Viewer(["PHE [443]", "PHE cells [443]", "SBS cells [135]", "SBS nuclei [135]"])
+    viewer = _Viewer(["PHE [tile 443]", "PHE cells [tile 443]", "SBS cells [site 135]", "SBS nuclei [site 135]"])
     nav, calls = _nav(viewer, monkeypatch, masks=True)
     nav._toggle_sbs(False)
     nav._toggle_sbs(True)
     assert calls == [("135", True)]                     # rebuilt, with labels because masks are on
     names = [l.name for l in viewer.layers]
-    assert names == ["PHE [443]", "PHE cells [443]", "SBS [135]", "SBS matches [135]", "SBS cells [135]", "SBS nuclei [135]"]
-    assert names.count("SBS nuclei [135]") == 1         # leftovers removed first, no duplicates
+    assert names == ["PHE [tile 443]", "PHE cells [tile 443]", "SBS [site 135]", "SBS matches [site 135]", "SBS cells [site 135]", "SBS nuclei [site 135]"]
+    assert names.count("SBS nuclei [site 135]") == 1         # leftovers removed first, no duplicates
     assert "SBS" in nav._containers
 
 
 def test_retick_rebuilds_when_only_the_points_layer_remains(monkeypatch):
-    viewer = _Viewer(["PHE [443]", "SBS matches [135]"])
+    viewer = _Viewer(["PHE [tile 443]", "SBS matches [site 135]"])
     nav, calls = _nav(viewer, monkeypatch)
     nav._toggle_sbs(True)
     assert calls == [("135", False)]
-    assert [l.name for l in viewer.layers] == ["PHE [443]", "SBS [135]", "SBS matches [135]"]
+    assert [l.name for l in viewer.layers] == ["PHE [tile 443]", "SBS [site 135]", "SBS matches [site 135]"]
