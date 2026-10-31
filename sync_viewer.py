@@ -1497,6 +1497,7 @@ def _quiet_selection(viewer: napari.Viewer):
         yield
         return
     before = sel.active
+    before_set = set(sel)
     with blocker:
         yield
     # #51: inserts still set `sel.active` (silently) while blocked. napari's
@@ -1506,11 +1507,16 @@ def _quiet_selection(viewer: napari.Viewer):
     # looked dead. Fire the events once for the layer we ended up on. Which event
     # the panel listens to depends on the napari version: 0.6 (local env) wires it
     # to `active`, 0.9 (the VM image) to `changed` → `_populate()`. Emit both.
+    # #66: `changed` must carry the REAL diff. napari's Qt layer list keeps its
+    # own QItemSelectionModel in step from `added` / `removed`; empty sets left
+    # the list highlighting the layer selected before the block, so the user's
+    # first click on that row changed nothing in Qt and the panel stayed put.
     if sel.active is not before:
+        after_set = set(sel)
         with contextlib.suppress(Exception):
             sel.events.active(value=sel.active)
         with contextlib.suppress(Exception):
-            sel.events.changed(added=set(), removed=set())
+            sel.events.changed(added=after_set - before_set, removed=before_set - after_set)
 
 
 def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,

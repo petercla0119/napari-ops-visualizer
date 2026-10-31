@@ -190,6 +190,24 @@ def test_quiet_selection_emits_active_once_after_block():
     assert seen == [b]                    # exactly one `active`, for the final active layer
     assert len(changed) == 1              # and one `changed` (what napari 0.9's panel listens to)
     assert layers.selection.active is b
+    # #66: the `changed` payload must be the real diff — napari's Qt layer list
+    # syncs its own selection model from `added` / `removed`, so empty sets left
+    # the view highlighting the OLD layer and the first click on it was a no-op.
+    assert set(changed[0].added) == {b} and set(changed[0].removed) == set()
+
+
+def test_quiet_selection_changed_payload_is_the_real_diff():
+    import types
+    layers, img = _real_layerlist()
+    a = img("A"); layers.append(a)            # selected before the block
+    viewer = types.SimpleNamespace(layers=layers)
+    changed = []
+    layers.selection.events.changed.connect(lambda e: changed.append(e))
+    with sv._quiet_selection(viewer):
+        b = img("B"); layers.append(b)
+    assert layers.selection.active is b
+    assert len(changed) == 1
+    assert set(changed[0].added) == {b} and set(changed[0].removed) == {a}
 
 
 def test_quiet_selection_silent_when_nothing_changed():
@@ -232,5 +250,35 @@ def test_real_viewer_controls_panel_follows_layer_added_under_quiet_selection():
             viewer.add_image(np.zeros((4, 4)), name="fresh")
         QApplication.processEvents()
         assert controls.currentWidget().layer.name == "fresh"
+    finally:
+        viewer.close()
+
+
+@pytest.mark.skipif(
+    os.environ.get("NAPARI_REAL_VIEWER") != "1",
+    reason="real Qt opt-in (inside napari-gcp:dev under xvfb-run)",
+)
+def test_real_viewer_layer_list_selection_matches_active_after_quiet_block():
+    """#66: after a quiet bulk add, the Qt layer list must highlight the same layer
+    napari calls active; otherwise the first click on the previously selected
+    layer is swallowed and the controls panel stays on the wrong layer."""
+    import numpy as np
+    import napari
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QApplication
+
+    viewer = napari.Viewer(show=False)
+    try:
+        qtv = viewer.window._qt_viewer
+        phe = viewer.add_image(np.zeros((4, 4)), name="PHE [tile 1]")
+        QApplication.processEvents()
+        with sv._quiet_selection(viewer):
+            viewer.add_image(np.zeros((4, 4)), name="SBS [site 1]")
+            viewer.add_points(np.array([[1.0, 1.0]]), name="SBS matches [site 1]")
+        QApplication.processEvents()
+        m = qtv.layers.model()
+        qt_selected = {str(m.data(i, Qt.ItemDataRole.DisplayRole)) for i in qtv.layers.selectionModel().selectedIndexes()}
+        assert qt_selected == {viewer.layers.selection.active.name}
+        assert "PHE [tile 1]" not in qt_selected
     finally:
         viewer.close()
