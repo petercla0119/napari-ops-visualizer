@@ -332,6 +332,26 @@ def _parse_base_order(value) -> list[str]:
 
 SBS_BASE_ORDER = _parse_base_order(os.environ.get("SBS_BASE_ORDER"))
 
+# #103: default colour per SBS base when it is picked as its own overlay layer
+# (unknown base names fall back to the shared palette). ponytail: a dict, not a
+# config knob — the layer-controls colormap (and Lock) override it anyway.
+_SBS_BASE_COLORS = {"DAPI": "gray", "G": "green", "T": "red", "A": "magenta", "C": "cyan"}
+
+
+def _picker_choices(ch_labels) -> list:
+    """Channel-picker entries: the phenotype markers (value = channel index),
+    then one `SBS_<base>` per SBS base (value = ("SBS", base index)) — #103."""
+    return [(lab, i) for i, lab in enumerate(ch_labels)] + \
+           [(f"SBS_{b}", ("SBS", k)) for k, b in enumerate(SBS_BASE_ORDER)]
+
+
+def _pick_label(pick, ch_labels) -> str:
+    """Display name of a picker value (int = PHE channel, ("SBS", k) = SBS base)."""
+    if isinstance(pick, tuple):
+        k = pick[1]
+        return f"SBS_{SBS_BASE_ORDER[k]}" if k < len(SBS_BASE_ORDER) else f"SBS_{k}"
+    return ch_labels[pick] if pick < len(ch_labels) else f"c{pick}"
+
 
 def _tile_axis_labels() -> tuple:
     """Slider labels for tile mode: PHE channel on top, then SBS cycle, then
@@ -668,6 +688,47 @@ def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None
                     layer.contrast_limits = locked_limits
             lock.attach(layer, labels[i])
         names.append(name)
+    return names
+
+
+def _add_sbs_base_overlay(viewer, sbs_well, field, sites, bases, lock=None) -> list[str]:
+    """#103: one coloured, additively blended layer per picked SBS base and per
+    overlapping SBS site (#84), named `SBS_G [site 150]`. Data is the site's
+    pyramid sliced to that base, `(cycle, 1, y, x)`, with the singleton base axis
+    stretched by _BROADCAST_SCALE so the layer shows at every base-slider position
+    while still following the cycle slider; registered onto the PHE tile like the
+    SBS stack. Lock (#62) keyed by the `SBS_<base>` label, as for PHE markers."""
+    names = []
+    for site in sites:
+        try:
+            levels = _pyramid_arrays(sbs_well.get_image(site), kind="SBS")   # (cycle, base, y, x) per level
+        except Exception as e:
+            print(f"SBS base overlay: cannot open site {site}: {e}")
+            continue
+        aff = _affine_for_ndim(sbs_registration(field, site), 4)
+        multiscale = len(levels) > 1
+        for k in bases:
+            label = _pick_label(("SBS", k), [])
+            locked_cmap, locked_limits = lock.style_for(label) if lock else (None, None)
+            data = [lv[:, k:k + 1] for lv in levels]
+            layer = viewer.add_image(
+                data if multiscale else data[0],
+                name=_layer_name(label, site, tag_kind="SBS"),
+                colormap=locked_cmap or _SBS_BASE_COLORS.get(SBS_BASE_ORDER[k] if k < len(SBS_BASE_ORDER) else "", _PALETTE[k % len(_PALETTE)]),
+                blending="additive",
+                multiscale=multiscale,
+                scale=(1, _BROADCAST_SCALE, 1, 1),
+                affine=aff,
+                contrast_limits=locked_limits or _contrast_limits(data[-1]),
+            )
+            if lock is not None:
+                rng = lock.range_for(label)
+                if rng is not None and locked_limits:
+                    with contextlib.suppress(Exception):
+                        layer.contrast_limits_range = rng
+                        layer.contrast_limits = locked_limits
+                lock.attach(layer, label)
+            names.append(layer.name)
     return names
 
 
@@ -1775,7 +1836,7 @@ class FieldNavigator(Container):
         # below, which turned the picker overlay into `labels=True` -> TypeError.
         self._ch_labels = labels or []        # marker/omero channel labels
         self._ch_colors = colors or []        # per-channel hex (no '#') or None
-        self._overlay_indices: list[int] = [] # picker selection, remembered across fields
+        self._overlay_indices: list = []      # picker values (int PHE channel | ("SBS", k)), kept across fields
         self._overlay_names: list[str] = []   # names of the current overlay layers
         self._style_lock = ChannelStyleLock() # #62: per-marker style while Lock is on
 
@@ -1816,7 +1877,7 @@ class FieldNavigator(Container):
         # channel index) over a custom checkbox grid — labels stay unique-safe.
         self._channels = Select(
             label="Channels",
-            choices=[(lab, i) for i, lab in enumerate(self._ch_labels)],
+            choices=_picker_choices(self._ch_labels),          # PHE markers + SBS bases (#103)
             tooltip="Pick markers to overlay (ctrl/cmd-click for several); turns the overlay on",
         )
         self._show_channels = CheckBox(text="Show channel overlay", value=False)
@@ -1944,7 +2005,8 @@ class FieldNavigator(Container):
     def _phe_image_names(self):
         """Names of the current field's PHE image layers: the single-slider layer
         plus the channel-overlay layers. Points, masks and SBS are not included."""
-        return {_layer_name("PHE", self._fields[self._idx]), *self._overlay_names}
+        return {_layer_name("PHE", self._fields[self._idx]),
+                *(n for n in self._overlay_names if not n.startswith("SBS_"))}   # #103: SBS base overlays are not PHE
 
     def _toggle_phe(self, value):
         """Show PHE (#69): flip visibility of the PHE image layers only."""
@@ -2290,13 +2352,21 @@ class FieldNavigator(Container):
         self._overlay_names = []
         if not self._show_channels.value or not self._overlay_indices:
             return
+        field = self._fields[self._idx]
+        phe_idx = [i for i in self._overlay_indices if not isinstance(i, tuple)]
+        bases = [i[1] for i in self._overlay_indices if isinstance(i, tuple)]
+        names = []
         with _quiet_selection(self._viewer):
-            self._overlay_names = _add_channel_overlay(
-                self._viewer, self._phe, self._fields[self._idx],
-                self._overlay_indices, self._ch_labels, self._ch_colors,
-                lock=self._style_lock)
-        picked = ", ".join(self._ch_labels[i] for i in self._overlay_indices if i < len(self._ch_labels))
-        self._status.value = f"Overlay: {picked} [tile {self._fields[self._idx]}]"
+            if phe_idx:
+                names += _add_channel_overlay(self._viewer, self._phe, field,
+                                              phe_idx, self._ch_labels, self._ch_colors,
+                                              lock=self._style_lock)
+            if bases:   # #103: SBS bases, one layer per base per overlapping site (#84)
+                names += _add_sbs_base_overlay(self._viewer, self._sbs, field, _sbs_sites_for(field),
+                                               bases, lock=self._style_lock)
+        self._overlay_names = names
+        picked = ", ".join(_pick_label(i, self._ch_labels) for i in self._overlay_indices)
+        self._status.value = f"Overlay: {picked} [tile {field}]"
 
     def _attach_cell_identity(self):
         """Attach a hover callback to the PHE cells labels layer that shows SBS identity.
