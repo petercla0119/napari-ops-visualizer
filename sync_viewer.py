@@ -1393,7 +1393,7 @@ def _add_tile_gene_layer(viewer, gene, hits, field):
             symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
-            size=_POINT_SIZE * 4,   # ponytail: fixed cross on one cell; slider adjusts
+            size=_POINT_SIZE * 2,   # #85: 4x covered the neighbouring cells; the slider adjusts
         )
         _mirror_current_style(layer)   # #60: size slider / symbol apply to the cross, as in well mode
     return int(len(sub))
@@ -1422,7 +1422,7 @@ def _add_gene_layer(viewer, gene, df, placement, canvas, on_cell=None):
             symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
-            size=_POINT_SIZE * 6,   # ponytail: fixed ring; the slider adjusts
+            size=_POINT_SIZE * 3,   # #85: 6x overlapped neighbouring hits at well zoom; the slider adjusts
             canvas_size_limits=_GENE_CANVAS_SIZE_LIMITS,
         )
         _attach_well_points_behaviour(viewer, layer, feats, on_cell)
