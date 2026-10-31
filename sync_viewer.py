@@ -1422,7 +1422,7 @@ def _add_gene_layer(viewer, gene, df, placement, canvas, on_cell=None):
             symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
-            size=_POINT_SIZE * 6,   # ponytail: fixed ring; the slider adjusts
+            size=_POINT_SIZE * 3,   # #85: 6x overlapped neighbouring hits at well zoom; the slider adjusts
             canvas_size_limits=_GENE_CANVAS_SIZE_LIMITS,
         )
         _attach_well_points_behaviour(viewer, layer, feats, on_cell)

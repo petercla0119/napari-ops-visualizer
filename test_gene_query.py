@@ -238,3 +238,12 @@ def test_tile_gene_cross_follows_the_size_slider():
     ly.current_size = 90                    # drag the slider
     ly.events.current_size.emit()
     assert ly.size == 90
+
+
+def test_gene_ring_default_is_three_point_sizes(monkeypatch):
+    """#85: at 6x the rings of neighbouring hits overlapped at full-well zoom;
+    3x matches the `PHE well matches` default. The slider still resizes (#60)."""
+    monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
+    viewer = _FakeViewer(); df = _table(); placement = _placement()
+    sv._add_gene_layer(viewer, "tp53", sv.gene_matches(df, "tp53"), placement, CANVAS)
+    assert viewer.layers[-1].kw["size"] == sv._POINT_SIZE * 3
