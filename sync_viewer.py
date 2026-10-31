@@ -309,6 +309,21 @@ def _channel_display(zarr_root, field_url, n):
 
 # ── layer loading ─────────────────────────────────────────────────────────────
 _PALETTE = ["blue", "green", "red", "magenta", "yellow", "cyan", "orange", "purple"]
+
+
+def _index_kind(tag_kind) -> str:
+    """PHE fields are brieflow *tiles*, SBS fields are *sites* (#67)."""
+    return "site" if str(tag_kind).upper().startswith("SBS") else "tile"
+
+
+def _layer_name(tag, field, what=None, tag_kind=None) -> str:
+    """One place for every per-field layer name, so the bracket says which
+    index it is: ``PHE cells [tile 443]``, ``SBS matches [site 135]``,
+    ``MAP2 [tile 443]`` (#67 — ``SBS nuclei [135]`` was read as "135 objects").
+    `tag_kind` overrides the modality when `tag` is a marker name."""
+    kind = _index_kind(tag_kind or tag)
+    head = f"{tag} {what}" if what else str(tag)
+    return f"{head} [{kind} {field}]"
 # Max channels in the opt-in tile-mode overlay (#7, raised in #34). Measured in the
 # image under Xvfb on plate 4 A1 field 443 (bench: 1/2/4/8 channels → add 4.3/2.9/5.0/9.4 s,
 # pan draw 0.016/0.029/0.032/0.060 s, RSS 1.0/1.2/1.6/2.1 GB): 8 = every marker of this
@@ -461,7 +476,7 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=
     multiscale = len(pyramids) > 1
     viewer.add_image(
         pyramids if multiscale else pyramids[0],
-        name=f"{tag} [{field}]",
+        name=_layer_name(tag, field),
         colormap="gray",
         blending="additive",
         visible=visible,
@@ -556,7 +571,7 @@ def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None
     for k, i in enumerate(indices[:CAP]):
         locked_cmap, locked_limits = lock.style_for(labels[i]) if lock else (None, None)
         cmap = locked_cmap or (_hex_to_colormap(colors[i], labels[i]) if colors[i] else None)
-        name = f"{labels[i]} [{field}]"
+        name = _layer_name(labels[i], field, tag_kind="PHE")
         layer = viewer.add_image(
             data[i],
             name=name,
@@ -864,7 +879,7 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
         for lbl_name in names:
             try:
                 lbl = _squeeze2d(container.get_label(name=lbl_name).get_array())
-                _style_mask(viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]",
+                _style_mask(viewer.add_labels(lbl, name=_layer_name(tag, field, lbl_name),
                                               visible=visible and _mask_visible(lbl_name),
                                               opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
             except Exception as e:
@@ -876,7 +891,7 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
     for lbl_name in _list_label_dirs(labels_root):
         lbl = _read_label_direct(labels_root, lbl_name)
         if lbl is not None:
-            _style_mask(viewer.add_labels(lbl, name=f"{tag} {lbl_name} [{field}]",
+            _style_mask(viewer.add_labels(lbl, name=_layer_name(tag, field, lbl_name),
                                           visible=visible and _mask_visible(lbl_name),
                                           opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
 
@@ -910,7 +925,7 @@ def _add_points(viewer: napari.Viewer, field: str, tag: str, visible: bool = Tru
         if len(coords):
             layer = viewer.add_points(
                 coords,
-                name=f"{tag} matches [{field}]",
+                name=_layer_name(tag, field, "matches"),
                 features=feats,
                 face_color="gene",
                 face_color_cycle=_PALETTE,
@@ -1326,7 +1341,7 @@ def _add_tile_gene_layer(viewer, gene, hits, field):
     with _quiet_selection(viewer):
         layer = viewer.add_points(
             sub[["i_0", "j_0"]].to_numpy(dtype=float),
-            name=f"{_GENE_LAYER_PREFIX}{str(gene).strip().upper()} [{field}]",
+            name=_layer_name(f"{_GENE_LAYER_PREFIX}{str(gene).strip().upper()}", field, tag_kind="PHE"),
             symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
@@ -1537,7 +1552,7 @@ def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
 # the QApplication exists but before the heavy layer build — warms that cache so
 # the real controls build hits a warm path. Kept in-process (not a container
 # `fc-cache`) so it's testable and needs no sif rebuild.
-_WARM_STRINGS = ("0", "9", "255", "65535", "-", "Channel 15", "PHE [0]")
+_WARM_STRINGS = ("0", "9", "255", "65535", "-", "Channel 15", "PHE [tile 0]")
 
 
 def _warm_font_metrics(measure) -> int:
@@ -1763,7 +1778,7 @@ class FieldNavigator(Container):
     def _phe_image_names(self):
         """Names of the current field's PHE image layers: the single-slider layer
         plus the channel-overlay layers. Points, masks and SBS are not included."""
-        return {f"PHE [{self._fields[self._idx]}]", *self._overlay_names}
+        return {_layer_name("PHE", self._fields[self._idx]), *self._overlay_names}
 
     def _toggle_phe(self, value):
         """Show PHE (#69): flip visibility of the PHE image layers only."""
@@ -2097,7 +2112,7 @@ class FieldNavigator(Container):
                 self._overlay_indices, self._ch_labels, self._ch_colors,
                 lock=self._style_lock)
         picked = ", ".join(self._ch_labels[i] for i in self._overlay_indices if i < len(self._ch_labels))
-        self._status.value = f"Overlay: {picked} [{self._fields[self._idx]}]"
+        self._status.value = f"Overlay: {picked} [tile {self._fields[self._idx]}]"
 
     def _attach_cell_identity(self):
         """Attach a hover callback to the PHE cells labels layer that shows SBS identity.

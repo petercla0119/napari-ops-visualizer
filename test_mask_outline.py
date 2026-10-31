@@ -25,7 +25,7 @@ class _Image:
 
 class _Viewer:
     def __init__(self):
-        self.layers = [_Image("PHE [443]")]
+        self.layers = [_Image("PHE [tile 443]")]
 
     def add_labels(self, data, **kw):
         ly = Labels(kw["name"], kw.get("opacity", 0.7)); self.layers.append(ly); return ly

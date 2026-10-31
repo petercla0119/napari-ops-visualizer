@@ -104,7 +104,7 @@ def test_overlay_uses_defaults_when_unlocked_and_hooks_events():
     viewer, lock = _FakeViewer(), sv.ChannelStyleLock()
     names = sv._add_channel_overlay(viewer, _FakeWell(), "22", [1], ["DAPI", "MAP2"], [None, None], lock=lock)
     ly = viewer.layers[0]
-    assert names == ["MAP2 [22]"]
+    assert names == ["MAP2 [tile 22]"]
     assert ly.kw["colormap"] == sv._PALETTE[0]
     assert ly.kw["contrast_limits"] == [16.0, 31.0]       # channel 1's own pixel range
     assert len(ly.events.colormap.callbacks) == 1 and len(ly.events.contrast_limits.callbacks) == 1
@@ -136,7 +136,7 @@ def test_adjusting_a_layer_while_locked_updates_the_lock():
 def test_overlay_without_a_lock_is_unchanged():
     viewer = _FakeViewer()
     names = sv._add_channel_overlay(viewer, _FakeWell(), "22", [0], ["DAPI", "MAP2"], [None, None])
-    assert names == ["DAPI [22]"] and viewer.layers[0].kw["colormap"] == sv._PALETTE[0]
+    assert names == ["DAPI [tile 22]"] and viewer.layers[0].kw["colormap"] == sv._PALETTE[0]
 
 
 # ── 3. navigator wiring (source inspection, like test_channels) ──────────────────
@@ -154,9 +154,9 @@ def test_ticking_lock_captures_the_current_overlay_layers():
     nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
     nav._style_lock = sv.ChannelStyleLock()
     nav._viewer = _FakeViewer()
-    ly = nav._viewer.add_image(None, name="MAP2 [22]", colormap="green", contrast_limits=[7.0, 70.0])
-    nav._viewer.add_image(None, name="PHE [22]", colormap="gray", contrast_limits=[0.0, 1.0])  # not an overlay layer
-    nav._overlay_names = ["MAP2 [22]"]
+    ly = nav._viewer.add_image(None, name="MAP2 [tile 22]", colormap="green", contrast_limits=[7.0, 70.0])
+    nav._viewer.add_image(None, name="PHE [tile 22]", colormap="gray", contrast_limits=[0.0, 1.0])  # not an overlay layer
+    nav._overlay_names = ["MAP2 [tile 22]"]
     nav._toggle_lock(True)
     assert nav._style_lock.style_for("MAP2") == ("green", (7.0, 70.0))
     assert "PHE" not in nav._style_lock.styles
@@ -196,8 +196,8 @@ def test_ticking_lock_captures_the_range_of_current_layers():
     nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
     nav._style_lock = sv.ChannelStyleLock()
     nav._viewer = _FakeViewer()
-    ly = nav._viewer.add_image(None, name="MAP2 [22]", colormap="green", contrast_limits=[7.0, 70.0])
+    ly = nav._viewer.add_image(None, name="MAP2 [tile 22]", colormap="green", contrast_limits=[7.0, 70.0])
     ly.contrast_limits_range = (0.0, 500.0)
-    nav._overlay_names = ["MAP2 [22]"]
+    nav._overlay_names = ["MAP2 [tile 22]"]
     nav._toggle_lock(True)
     assert nav._style_lock.range_for("MAP2") == (0.0, 500.0)

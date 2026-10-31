@@ -202,7 +202,7 @@ def test_add_store_passes_lazy_dask_array():
     # lazy: a dask array, not a materialized numpy read of all channels
     assert isinstance(data, da.Array)
     assert data.shape == (2, 4, 4)              # (c,y,x): t and z dropped
-    assert kw["name"] == "PHE [0]"
+    assert kw["name"] == "PHE [tile 0]"
     assert kw["colormap"] == "gray"
 
 
@@ -221,7 +221,7 @@ def test_add_store_degenerate_image_passes_none_contrast():
     sv._add_store(viewer, well, "3", "SBS")
     _, kw = viewer.added[0]
     assert kw["contrast_limits"] is None            # napari auto-scales
-    assert kw["name"] == "SBS [3]"
+    assert kw["name"] == "SBS [site 3]"
 
 
 # ── unit: _add_store, multiscale (issue #8) ──────────────────────────────────
