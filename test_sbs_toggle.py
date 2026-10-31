@@ -38,7 +38,7 @@ def _nav(viewer, monkeypatch, masks=False):
             v.layers.append(_Layer(f"SBS cells [site {site}]")); v.layers.append(_Layer(f"SBS nuclei [site {site}]"))
         return object()
     monkeypatch.setattr(sv, "_load_modality", fake_load)
-    monkeypatch.setattr(sv, "_sbs_field_for", lambda field: "135")
+    monkeypatch.setattr(sv, "_sbs_sites_for", lambda field: ["135"])   # #84: one site here
     monkeypatch.setattr(sv, "sbs_registration", lambda f, s: None)
     monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
     return nav, calls

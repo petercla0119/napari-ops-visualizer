@@ -669,13 +669,14 @@ def _phe_match_counts(parquet_path) -> dict:
         return {}
 
 
-def matched_sbs_site(parquet_path, field_id):
-    """SBS site whose cells matched phenotype tile `field_id`, or None.
+def matched_sbs_sites(parquet_path, field_id) -> list[int]:
+    """Every SBS site whose cells matched phenotype tile `field_id`, most matched
+    cells first (ties: lower site first); [] on no match / unreadable.
 
     PHE tiles and SBS sites are different grids (different magnification), so
     PHE tile N is not SBS site N (#20); the merge parquet says which site each
-    PHE cell matched. A tile near a site boundary can match several sites —
-    returns the one with the most matched cells. None on no match / unreadable.
+    PHE cell matched. A tile near a site boundary matches several sites (#84:
+    tile 419 ↔ 150 + 151), and each needs its own registered SBS stack.
     """
     try:
         sites = ds.dataset(str(parquet_path)).to_table(
@@ -683,21 +684,25 @@ def matched_sbs_site(parquet_path, field_id):
         ).to_pandas()["site"]
     except Exception as e:
         print(f"matched site: cannot resolve PHE tile {field_id!r}: {e}")
-        return None
-    if sites.empty:
-        return None
+        return []
     counts = sites.value_counts()
-    return int(counts[counts == counts.max()].index.min())
+    return [int(s) for s in sorted(counts.index, key=lambda x: (-counts[x], x))]
 
 
-def _sbs_field_for(field: str) -> str:
-    """SBS field to show with phenotype `field`: its matched site, else the
+def matched_sbs_site(parquet_path, field_id):
+    """The best-matched SBS site for phenotype tile `field_id`, or None."""
+    sites = matched_sbs_sites(parquet_path, field_id)
+    return sites[0] if sites else None
+
+
+def _sbs_sites_for(field: str) -> list[str]:
+    """SBS sites to show with phenotype `field`: every matched site, else the
     PHE index (the pre-#20 behaviour) so an unmatched tile still shows something."""
-    site = matched_sbs_site(MERGE_PARQUET, field)
-    if site is None:
+    sites = matched_sbs_sites(MERGE_PARQUET, field)
+    if not sites:
         print(f"SBS: no matched site for PHE tile {field}; falling back to SBS index {field}")
-        return field
-    return str(site)
+        return [field]
+    return [str(s) for s in sites]
 
 
 def load_field_matches(parquet_path, field_id, modality):
@@ -1627,12 +1632,12 @@ def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
         if containers is not None and c is not None:
             containers["PHE"] = c
         if show_sbs:
-            site = _sbs_field_for(field)
-            c = _load_modality(viewer, sbs_well, site, "SBS",
-                               visible=True, with_labels=show_masks,
-                               affine=sbs_registration(field, site))
-            if containers is not None and c is not None:
-                containers["SBS"] = c
+            for site in _sbs_sites_for(field):           # #84: one stack per overlapping site
+                c = _load_modality(viewer, sbs_well, site, "SBS",
+                                   visible=True, with_labels=show_masks,
+                                   affine=sbs_registration(field, site))
+                if containers is not None and c is not None:
+                    containers["SBS"] = c
     with contextlib.suppress(Exception):
         viewer.dims.axis_labels = _tile_axis_labels()     # #88: name the stacked sliders
     viewer.reset_view()
@@ -1959,12 +1964,12 @@ class FieldNavigator(Container):
                 self._viewer.layers.remove(ly)      # rebuild the full stack, no duplicates
             with _quiet_selection(self._viewer):
                 field = self._fields[self._idx]
-                site = _sbs_field_for(field)
-                c = _load_modality(self._viewer, self._sbs, site,
-                                   "SBS", visible=True, with_labels=self._show_masks.value,
-                                   affine=sbs_registration(field, site))
-            if c is not None:
-                self._containers["SBS"] = c
+                for site in _sbs_sites_for(field):       # #84: one stack per overlapping site
+                    c = _load_modality(self._viewer, self._sbs, site,
+                                       "SBS", visible=True, with_labels=self._show_masks.value,
+                                       affine=sbs_registration(field, site))
+                    if c is not None:
+                        self._containers["SBS"] = c
         else:
             for ly in self._viewer.layers:
                 if ly.name.startswith("SBS "):
