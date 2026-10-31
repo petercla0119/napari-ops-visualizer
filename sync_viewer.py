@@ -1729,7 +1729,9 @@ class FieldNavigator(Container):
         self._view = RadioButtons(choices=["PHE", "SBS", "Both"], value="PHE", orientation="horizontal",
                                   label="View", tooltip="Show the phenotype image, the SBS cycle stack, or both")
         self._view_events_off = False
-        self._show_masks = CheckBox(text="Show masks", value=False)
+        # #86: "pheno" — the box only drives the phenotype masks; SBS masks come
+        # and go with the Show SBS cycles path.
+        self._show_masks = CheckBox(text="Show pheno masks", value=False)
         # Outline masks (#55): contours instead of filled regions so the marker
         # signal inside each cell stays visible. Applies to masks built later too.
         self._outline = CheckBox(text="Outline masks", value=False,
@@ -1932,29 +1934,29 @@ class FieldNavigator(Container):
             self._sync_view_radio()
 
     def _toggle_masks(self, value):
-        """Reveal segmentation masks: build them on first show, then flip visibility.
+        """Reveal the phenotype segmentation masks: build them on first show,
+        then flip visibility (#86 scoped the box to PHE).
 
         Labels are as costly to build as images under the software backend, so
-        they're skipped at load; the first switch-on builds them for every loaded
-        modality's container, afterwards it's a cheap visibility flip.
+        they're skipped at load; the first switch-on builds the phenotype masks,
+        afterwards it's a cheap visibility flip of the PHE default-visible set
+        (#54). SBS masks are built and shown by the Show SBS cycles path; masks
+        the user showed by hand are left alone.
         """
         label_layers = [ly for ly in self._viewer.layers if type(ly).__name__ == "Labels"]
         if value and not label_layers:
             with _quiet_selection(self._viewer):
                 for tag, container in self._containers.items():
-                    field = self._fields[self._idx]
-                    if tag == "SBS":
-                        site = _sbs_field_for(field)
-                        _add_labels(self._viewer, container, site, tag, visible=True,
-                                    affine=sbs_registration(field, site))
-                    else:
-                        _add_labels(self._viewer, container, field, tag, visible=True)
+                    if tag != "SBS":
+                        _add_labels(self._viewer, container, self._fields[self._idx], tag, visible=True)
             self._attach_cell_identity()
         else:
-            # #54: re-ticking restores the default-visible set, not every mask.
             for ly in label_layers:
+                if not ly.name.startswith("PHE "):
+                    continue
                 lbl_name = ly.name.split(" ")[1] if " " in ly.name else ly.name
-                ly.visible = value and _mask_visible(lbl_name)
+                if _mask_visible(lbl_name):
+                    ly.visible = bool(value)
 
     def _toggle_outline(self, value):
         """Outline masks (#55): restyle every Labels layer now; _add_labels picks

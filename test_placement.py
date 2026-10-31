@@ -108,12 +108,13 @@ def test_affine_for_ndim_embeds_in_the_last_two_axes():
     assert sv._affine_for_ndim(None, 3) is None
 
 
-def test_sbs_registration_is_tolerant_and_wired_at_all_three_call_sites(monkeypatch):
+def test_sbs_registration_is_tolerant_and_wired_at_both_sbs_build_sites(monkeypatch):
     import inspect
     import sync_viewer as sv
     monkeypatch.setattr(sv, "PLACEMENT_PARQUET", "/nonexistent/positions_placement.parquet")
     sv._full_placement_for.cache_clear()
     assert sv.sbs_registration("443", "135") is None       # no placement → unregistered, no raise
-    src = inspect.getsource(sv._load_field) + inspect.getsource(sv.FieldNavigator._toggle_sbs) \
-        + inspect.getsource(sv.FieldNavigator._toggle_masks)
-    assert src.count("sbs_registration(field, site)") == 3
+    # #86: Show pheno masks no longer builds SBS masks, so only the two SBS build paths register
+    src = inspect.getsource(sv._load_field) + inspect.getsource(sv.FieldNavigator._toggle_sbs)
+    assert src.count("sbs_registration(field, site)") == 2
+    assert "sbs_registration" not in inspect.getsource(sv.FieldNavigator._toggle_masks)
