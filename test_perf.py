@@ -201,7 +201,7 @@ def test_add_store_passes_lazy_dask_array():
     data, kw = viewer.added[0]
     # lazy: a dask array, not a materialized numpy read of all channels
     assert isinstance(data, da.Array)
-    assert data.shape == (2, 4, 4)              # (c,y,x): t and z dropped
+    assert data.shape == (2, 1, 1, 4, 4)        # (c,1,1,y,x): #88 stacked-slider layout for PHE
     assert kw["name"] == "PHE [tile 0]"
     assert kw["colormap"] == "gray"
 
@@ -238,8 +238,8 @@ def test_add_store_multiscale_builds_level_list():
     assert kw["multiscale"] is True
     assert isinstance(data, list) and len(data) == 2               # one per level
     assert all(isinstance(d, da.Array) for d in data)              # every level lazy
-    assert data[0].shape == (2, 4, 4)                              # finest first
-    assert data[1].shape == (2, 2, 2)                              # coarsest last
+    assert data[0].shape == (2, 1, 1, 4, 4)                        # finest first (#88 PHE layout)
+    assert data[1].shape == (2, 1, 1, 2, 2)                        # coarsest last
 
 
 def test_add_store_multiscale_contrast_from_coarsest_level():
@@ -263,7 +263,7 @@ def test_add_store_single_level_falls_back_to_scalar():
     data, kw = viewer.added[0]
     assert kw["multiscale"] is False
     assert isinstance(data, da.Array)               # scalar array, not a list
-    assert data.shape == (2, 4, 4)
+    assert data.shape == (2, 1, 1, 4, 4)            # #88 PHE layout
     assert kw["contrast_limits"] == [0.0, 15.0]     # level-0 ch0, unchanged
 
 

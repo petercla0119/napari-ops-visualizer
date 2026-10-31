@@ -44,7 +44,7 @@ def test_checkbox_is_wired_and_resets_on_load():
     init = inspect.getsource(sv.FieldNavigator.__init__)
     assert 'CheckBox(text="Show PHE", value=True' in init
     assert "self._show_phe.changed.connect(self._toggle_phe)" in init
-    assert "nav_row, self._show_phe," in init                      # near the field-load controls
+    assert "nav_row, self._view, self._show_phe," in init          # near the field-load controls, after the View radio (#88)
     assert "self._show_phe" in inspect.getsource(sv.FieldNavigator._per_field.fget)
     load = inspect.getsource(sv.FieldNavigator._go_load)
     assert "self._set_phe_checkbox_quietly(True)" in load          # new field -> visible again
