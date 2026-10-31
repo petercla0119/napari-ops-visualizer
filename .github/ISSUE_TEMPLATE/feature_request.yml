@@ -1,0 +1,60 @@
+name: Feature request
+description: Suggest an idea for this project
+title: "[FEATURE REQUEST] Issue Title"
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Is your feature request related to a problem? Please describe.
+      description: A clear and concise description of what the problem is. Ex. I'm always frustrated when [...]
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Describe the solution you'd like
+      description: A clear and concise description of what you want to happen.
+    validations:
+      required: true
+  # ponytail: dropdowns, not checkboxes — GitHub counts any checkbox (markdown or issue-form) as a task in the "N of M tasks" badge
+  - type: dropdown
+    id: feature-type
+    attributes:
+      label: What type of feature is this?
+      multiple: true
+      options:
+        - GUI / UX (layout, controls, visual behavior)
+        - Backend / functionality (data loading, zarr/ngio access, channel/axis handling)
+        - Performance
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of the viewer is affected?
+      multiple: true
+      options:
+        - Well / field navigation
+        - Whole-well mode
+        - SBS channel / axis handling
+        - Phenotype channel handling
+        - Label (cells / nuclei) overlay
+        - Barcode-call annotations
+        - Cheaha launch / container (`napari-dev.sh`, `run-napari-dev.sh`)
+        - GCP VM / browser viewer
+        - Data export / persistence
+        - Other (describe below)
+  - type: input
+    id: area-other
+    attributes:
+      label: Other area
+      description: Only if you picked "Other" above.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Describe alternatives you've considered
+      description: A clear and concise description of any alternative solutions or features you've considered.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add any other context or screenshots about the feature request here.
