@@ -247,3 +247,14 @@ def test_gene_ring_default_is_three_point_sizes(monkeypatch):
     viewer = _FakeViewer(); df = _table(); placement = _placement()
     sv._add_gene_layer(viewer, "tp53", sv.gene_matches(df, "tp53"), placement, CANVAS)
     assert viewer.layers[-1].kw["size"] == sv._POINT_SIZE * 3
+
+
+def test_tile_gene_cross_default_is_two_point_sizes(monkeypatch):
+    """#85 (tile view): the 4x cross covered the neighbouring cells of a single hit;
+    2x sits inside one cell at 0.325 µm/px. The slider still resizes (#60)."""
+    import pandas as pd
+    monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
+    viewer = _FakeViewer()
+    hits = pd.DataFrame({"tile": [7], "i_0": [2.0], "j_0": [2.0]})
+    sv._add_tile_gene_layer(viewer, "tp53", hits, "7")
+    assert viewer.layers[-1].kw["size"] == sv._POINT_SIZE * 2

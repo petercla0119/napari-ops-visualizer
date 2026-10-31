@@ -1393,7 +1393,7 @@ def _add_tile_gene_layer(viewer, gene, hits, field):
             symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
-            size=_POINT_SIZE * 4,   # ponytail: fixed cross on one cell; slider adjusts
+            size=_POINT_SIZE * 2,   # #85: 4x covered the neighbouring cells; the slider adjusts
         )
         _mirror_current_style(layer)   # #60: size slider / symbol apply to the cross, as in well mode
     return int(len(sub))
