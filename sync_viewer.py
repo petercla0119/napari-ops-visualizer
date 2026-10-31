@@ -1720,6 +1720,10 @@ class FieldNavigator(Container):
         # without hunting through napari's layer list. Resets to checked on load.
         self._show_phe = CheckBox(text="Show PHE", value=True,
                                   tooltip="Show or hide the phenotype image layers of this field")
+        # Show PHE matches (#89): hide/show the field's gene-coloured matched-cell
+        # points without deleting the layer. Resets to checked on load.
+        self._show_matches = CheckBox(text="Show PHE matches", value=True,
+                                      tooltip="Show or hide the matched-cell points of this field")
         self._show_sbs = CheckBox(text="Show SBS cycles", value=False)
         # View (#88): one control for the common cases; drives the two toggles above.
         self._view = RadioButtons(choices=["PHE", "SBS", "Both"], value="PHE", orientation="horizontal",
@@ -1775,6 +1779,7 @@ class FieldNavigator(Container):
         self._next.clicked.connect(self._go_next)
         self._load.clicked.connect(self._go_load)
         self._show_phe.changed.connect(self._toggle_phe)
+        self._show_matches.changed.connect(self._toggle_matches)
         self._show_sbs.changed.connect(self._toggle_sbs)
         self._view.changed.connect(self._set_view)
         self._show_masks.changed.connect(self._toggle_masks)
@@ -1797,7 +1802,7 @@ class FieldNavigator(Container):
         gene_row = Container(widgets=[self._find, self._prev_hit, self._next_hit],
                              layout="horizontal", labels=False)
         super().__init__(
-            widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_sbs, self._show_masks, self._outline,
+            widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_masks, self._outline,
                      self._channels, self._show_channels, self._lock, self._show_well,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
@@ -1873,14 +1878,28 @@ class FieldNavigator(Container):
         with contextlib.suppress(Exception):
             self._sync_view_radio()
 
+    def _toggle_matches(self, value):
+        """Show PHE matches (#89): flip visibility of this field's PHE matches layer only."""
+        name = _layer_name("PHE", self._fields[self._idx], "matches")
+        for ly in self._viewer.layers:
+            if getattr(ly, "name", "") == name:
+                ly.visible = bool(value)
+
+    @staticmethod
+    def _set_box_quietly(box, handler, value):
+        """Set a checkbox without firing its handler (a load rebuilds the layers
+        visible, so the box just has to agree)."""
+        with contextlib.suppress(Exception):
+            box.changed.disconnect(handler)
+        box.value = value
+        with contextlib.suppress(Exception):
+            box.changed.connect(handler)
+
     def _set_phe_checkbox_quietly(self, value):
-        """Flip the Show PHE box without firing _toggle_phe (a load rebuilds the
-        layers visible, so the box just has to agree)."""
-        with contextlib.suppress(Exception):
-            self._show_phe.changed.disconnect(self._toggle_phe)
-        self._show_phe.value = value
-        with contextlib.suppress(Exception):
-            self._show_phe.changed.connect(self._toggle_phe)
+        self._set_box_quietly(self._show_phe, self._toggle_phe, value)
+
+    def _set_matches_checkbox_quietly(self, value):
+        self._set_box_quietly(self._show_matches, self._toggle_matches, value)
 
     def _toggle_sbs(self, value):
         """Reveal SBS cycles: build them on first show, then just flip visibility.
@@ -1948,7 +1967,7 @@ class FieldNavigator(Container):
 
     @property
     def _per_field(self):
-        return (self._jump, self._prev, self._next, self._load, self._view, self._show_phe, self._show_sbs,
+        return (self._jump, self._prev, self._next, self._load, self._view, self._show_phe, self._show_matches, self._show_sbs,
                 self._show_masks, self._outline, self._channels, self._show_channels, self._lock)
 
     def _set_well_checkbox_quietly(self, value):
@@ -2252,6 +2271,7 @@ class FieldNavigator(Container):
         self._overlay_names = []
         self._rebuild_overlay()
         self._set_phe_checkbox_quietly(True)   # #69: a fresh field is visible again
+        self._set_matches_checkbox_quietly(True)   # #89: same for the matches layer
         self._draw_gene_rings()   # #33: an active gene query follows the field
 
 
