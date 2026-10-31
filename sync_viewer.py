@@ -485,7 +485,33 @@ def sbs_registration(phe_field, sbs_site):
         return None
 
 
-def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=None):
+def _overlap_mask(shape, aff_this, others, level_scale: float = 1.0):
+    """#84 seams: bool (y, x) over this site's pixels at one pyramid level, True
+    where the pixel lands inside an already-drawn site's footprint. `aff_this`
+    and each `others[i][0]` are the 3×3 site→PHE affines from `sbs_registration`;
+    `others[i][1]` is that site's level-0 (y, x) shape; `level_scale` = level-0
+    pixels per pixel at this level. None when this site is unregistered."""
+    if aff_this is None or not others:
+        return None
+    h, w = int(shape[-2]), int(shape[-1])
+    ii, jj = np.meshgrid(np.arange(h) * level_scale, np.arange(w) * level_scale, indexing="ij")
+    pts = np.stack([ii.ravel(), jj.ravel(), np.ones(ii.size)])          # (3, N) level-0 site px
+    phe = np.asarray(aff_this) @ pts
+    mask = np.zeros(ii.size, dtype=bool)
+    for aff_other, (oh, ow) in others:
+        if aff_other is None:
+            continue
+        o = np.linalg.inv(np.asarray(aff_other)) @ phe
+        mask |= (o[0] >= 0) & (o[0] < oh) & (o[1] >= 0) & (o[1] < ow)
+    return mask.reshape(h, w)
+
+
+def _site_shape(container) -> tuple:
+    """Level-0 (y, x) of an SBS site, from the lazy array's metadata (no read)."""
+    return tuple(int(n) for n in _pyramid_arrays(container, kind="SBS")[0].shape[-2:])
+
+
+def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=None, clip=None):
     """Add one store's stack for `field` as a SINGLE image layer with a channel slider.
 
     Deliberately NOT `channel_axis=0`: on the GPU-less xpra box every napari
@@ -509,6 +535,19 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=
     # One lazy dask array per pyramid level, finest→coarsest, shaped per kind (#88).
     kind = "SBS" if str(tag).upper().startswith("SBS") else "PHE"
     pyramids = _pyramid_arrays(container, kind=kind)
+    if clip and affine is not None:
+        # #84: zero this site's pixels where an already-drawn site covers the
+        # same ground, so additive blending gives one clean seam, not a doubled
+        # strip. Lazy: a (y, x) bool mask multiplied into every level (dask
+        # broadcasts the numpy mask over the leading axes per chunk).
+        full = pyramids[0].shape[-1]
+        clipped = []
+        for lv in pyramids:
+            mask = _overlap_mask(lv.shape[-2:], affine, clip, level_scale=full / lv.shape[-1])
+            if mask is not None and mask.any():
+                lv = lv * ~mask
+            clipped.append(lv)
+        pyramids = clipped
     multiscale = len(pyramids) > 1
     extra = {}
     if kind == "PHE":
@@ -1547,7 +1586,7 @@ def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet, o
 
 
 def _load_modality(viewer: napari.Viewer, well, field: str, tag: str,
-                   visible: bool = True, with_labels: bool = False, affine=None):
+                   visible: bool = True, with_labels: bool = False, affine=None, clip=None):
     """Add one modality's image (+ optionally labels) + matched-cell points.
 
     Each napari layer synchronously builds a Qt controls widget as it's inserted;
@@ -1558,7 +1597,7 @@ def _load_modality(viewer: napari.Viewer, well, field: str, tag: str,
     """
     t0 = perf_counter()
     try:
-        container = _add_store(viewer, well, field, tag, visible=visible, affine=affine)
+        container = _add_store(viewer, well, field, tag, visible=visible, affine=affine, clip=clip)
     except Exception as e:
         print(f"{tag} load failed for field {field}: {e}")
         container = None
@@ -1632,12 +1671,17 @@ def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
         if containers is not None and c is not None:
             containers["PHE"] = c
         if show_sbs:
+            built = []                                    # (affine, shape) of sites already drawn
             for site in _sbs_sites_for(field):           # #84: one stack per overlapping site
+                aff = sbs_registration(field, site)
                 c = _load_modality(viewer, sbs_well, site, "SBS",
                                    visible=True, with_labels=show_masks,
-                                   affine=sbs_registration(field, site))
-                if containers is not None and c is not None:
-                    containers["SBS"] = c
+                                   affine=aff, clip=built or None)
+                if c is not None:
+                    if containers is not None:
+                        containers["SBS"] = c
+                    if aff is not None:
+                        built.append((aff, _site_shape(c)))
     with contextlib.suppress(Exception):
         viewer.dims.axis_labels = _tile_axis_labels()     # #88: name the stacked sliders
     viewer.reset_view()
@@ -1964,12 +2008,16 @@ class FieldNavigator(Container):
                 self._viewer.layers.remove(ly)      # rebuild the full stack, no duplicates
             with _quiet_selection(self._viewer):
                 field = self._fields[self._idx]
+                built = []                                # (affine, shape) of sites already drawn
                 for site in _sbs_sites_for(field):       # #84: one stack per overlapping site
+                    aff = sbs_registration(field, site)
                     c = _load_modality(self._viewer, self._sbs, site,
                                        "SBS", visible=True, with_labels=self._show_masks.value,
-                                       affine=sbs_registration(field, site))
+                                       affine=aff, clip=built or None)
                     if c is not None:
                         self._containers["SBS"] = c
+                        if aff is not None:
+                            built.append((aff, _site_shape(c)))
         else:
             for ly in self._viewer.layers:
                 if ly.name.startswith("SBS "):
