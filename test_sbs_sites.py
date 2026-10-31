@@ -48,12 +48,11 @@ def test_sbs_sites_for_falls_back_to_the_phe_index(monkeypatch):
 
 def _recorders(monkeypatch, sites):
     calls = []
-    def fake_load(v, well, site, tag, visible=True, with_labels=False, affine=None, clip=None):
+    def fake_load(v, well, site, tag, visible=True, with_labels=False, affine=None):
         calls.append((tag, site, affine, with_labels))
         v.layers.append(_Layer(f"{tag} [{'site' if tag == 'SBS' else 'tile'} {site}]"))
         return object()
     monkeypatch.setattr(sv, "_load_modality", fake_load)
-    monkeypatch.setattr(sv, "_site_shape", lambda container: (9, 9))
     monkeypatch.setattr(sv, "_sbs_sites_for", lambda field: list(sites))
     monkeypatch.setattr(sv, "sbs_registration", lambda f, s: f"aff {f}->{s}")
     monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
@@ -102,7 +101,7 @@ def test_overlap_mask_marks_pixels_inside_an_already_drawn_site():
     assert mask.dtype == bool and mask.shape == (4, 4)
     assert mask[:, :2].all() and not mask[:, 2:].any()
     assert not sv._overlap_mask((4, 4), _T(0, 10), [(_T(0, 0), (4, 4))]).any()      # no overlap at all
-    assert sv._overlap_mask((4, 4), None, [(_T(0, 0), (4, 4))]) is None           # unregistered -> no clipping
+    assert sv._overlap_mask((4, 4), None, [(_T(0, 0), (4, 4))]) is None           # unregistered -> no mask
 
 
 def test_overlap_mask_scales_for_coarser_pyramid_levels():
@@ -129,32 +128,13 @@ class _V:
         ly = type("L", (), {"name": kw["name"], "data": data, "kw": kw})(); self.layers.append(ly); return ly
 
 
-def test_add_store_zeroes_the_secondary_site_inside_the_primary_footprint():
-    cyc = da.from_array(np.full((1, 2, 3, 4, 4), 7, dtype="uint16"), chunks=-1)        # (t, cycle, base, y, x)
+def test_sbs_stack_is_translucent_and_phe_stays_additive():
+    """#84 (Claire's call): overlapping SBS sites are drawn translucent, so the
+    later site covers the earlier one instead of adding to it; PHE keeps additive.
+    The stack is not clipped (zeros would be opaque black under translucent)."""
+    cyc = da.from_array(np.full((1, 2, 3, 4, 4), 7, dtype="uint16"), chunks=-1)
     v = _V()
-    sv._add_store(v, _Well([cyc]), "151", "SBS", affine=_T(0, 2), clip=[(_T(0, 0), (4, 4))])
-    out = np.asarray(v.layers[0].data)
-    assert out.shape == (2, 3, 4, 4)
-    assert (out[..., :2] == 0).all() and (out[..., 2:] == 7).all()                    # overlap zeroed, rest intact
-    v2 = _V()
-    sv._add_store(v2, _Well([cyc]), "150", "SBS", affine=_T(0, 0))                     # primary: untouched
-    assert (np.asarray(v2.layers[0].data) == 7).all()
-
-
-def test_toggle_passes_each_earlier_site_as_clip_for_the_next(monkeypatch):
-    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
-    nav._viewer = type("V", (), {"layers": [_Layer("PHE [tile 419]")]})()
-    nav._sbs, nav._fields, nav._idx, nav._containers = object(), ["419"], 0, {}
-    nav._show_masks = type("CB", (), {"value": False})()
-    calls = []
-    def fake_load(v, well, site, tag, visible=True, with_labels=False, affine=None, clip=None):
-        calls.append((site, affine, None if clip is None else [c[0] for c in clip]))
-        v.layers.append(_Layer(f"SBS [site {site}]"))
-        return type("C", (), {"shape": (9, 9)})()
-    monkeypatch.setattr(sv, "_load_modality", fake_load)
-    monkeypatch.setattr(sv, "_site_shape", lambda container: (9, 9))
-    monkeypatch.setattr(sv, "_sbs_sites_for", lambda field: ["150", "151", "152"])
-    monkeypatch.setattr(sv, "sbs_registration", lambda f, s: f"aff{s}")
-    monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
-    nav._toggle_sbs(True)
-    assert calls == [("150", "aff150", None), ("151", "aff151", ["aff150"]), ("152", "aff152", ["aff150", "aff151"])]
+    sv._add_store(v, _Well([cyc]), "150", "SBS", affine=_T(0, 0))
+    sv._add_store(v, _Well([cyc]), "443", "PHE")
+    assert v.layers[0].kw["blending"] == "translucent" and v.layers[1].kw["blending"] == "additive"
+    assert (np.asarray(v.layers[0].data) == 7).all()
