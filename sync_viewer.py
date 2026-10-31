@@ -722,17 +722,27 @@ def load_field_matches(parquet_path, field_id, modality):
         print(f"matches: non-numeric field {field_id!r} — skipping")
         return empty
 
-    # pyarrow pushdown + column projection: never materialize all 7.4M rows.
-    try:
-        tbl = ds.dataset(str(parquet_path)).to_table(
-            filter=(ds.field(field_col) == fid),
-            columns=[i_col, j_col, bc_col, gene_col, "distance"],
-        )
-    except Exception as e:
-        print(f"matches: cannot read {parquet_path}: {e}")
-        return empty
-
-    df = tbl.to_pandas()
+    # #96: sequential browsing re-read the parquet per field. When the well
+    # table is already in memory (Whole well / gene query warmed it) and it has
+    # this modality's columns (PHE only — _WELL_COLS), filter it instead.
+    # Cold → pyarrow pushdown + column projection as before: never materialize
+    # all 7.4M rows just to show one field.
+    warm = _warm_well_table(parquet_path) if modality == "PHE" else None
+    if warm is None and modality == "PHE" and _well_table_is_small(parquet_path):
+        with contextlib.suppress(Exception):          # a failed read falls through to pushdown
+            warm = _well_table(str(parquet_path))
+    if warm is not None:
+        df = warm[warm[field_col] == fid]
+    else:
+        try:
+            tbl = ds.dataset(str(parquet_path)).to_table(
+                filter=(ds.field(field_col) == fid),
+                columns=[i_col, j_col, bc_col, gene_col, "distance"],
+            )
+        except Exception as e:
+            print(f"matches: cannot read {parquet_path}: {e}")
+            return empty
+        df = tbl.to_pandas()
     if df.empty:
         return empty
 
@@ -1034,11 +1044,40 @@ def canvas_points(df, placement, canvas):
 # bad read is never cached; callers keep their tolerant try/except.
 _WELL_COLS = ["tile", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"]
 
+# #96: below this many rows the first PHE field reads the whole well table once
+# (0.85 s for 593k rows on the VM, vs 0.6-0.7 s per per-field pushdown) and every
+# later field filters it in memory (2 ms). Above it, per-field pushdown only.
+WELL_TABLE_EAGER_ROWS = 2_000_000
+
+# #100: loose per-field ceiling for the fixture-based load test (fake viewer, no
+# Qt, no xpra) — catches O(n) regressions such as re-reading the parquet N times
+# or an eager image read, not rendering latency.
+FIELD_LOAD_CEILING_S = 5.0
+
 
 @functools.lru_cache(maxsize=1)
 def _well_table(parquet_path):
     """The 6-column merge table for the whole well (pandas), read once."""
-    return ds.dataset(str(parquet_path)).to_table(columns=_WELL_COLS).to_pandas()
+    df = ds.dataset(str(parquet_path)).to_table(columns=_WELL_COLS).to_pandas()
+    _well_table.loaded_for = str(parquet_path)   # #96: lets field mode reuse it without a read
+    return df
+
+
+def _well_table_is_small(parquet_path) -> bool:
+    """Row count from the parquet footer (no data read) against WELL_TABLE_EAGER_ROWS."""
+    try:
+        return ds.dataset(str(parquet_path)).count_rows() <= WELL_TABLE_EAGER_ROWS
+    except Exception:
+        return False
+
+
+def _warm_well_table(parquet_path):
+    """The cached well table if it is already in memory *for this parquet*, else
+    None — never triggers the read (#96). maxsize=1, so the one cached entry is
+    the last successful load, which `loaded_for` names."""
+    if _well_table.cache_info().currsize and getattr(_well_table, "loaded_for", None) == str(parquet_path):
+        return _well_table(str(parquet_path))
+    return None
 
 
 @functools.lru_cache(maxsize=1)
