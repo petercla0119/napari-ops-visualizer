@@ -608,18 +608,24 @@ def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None
     marker (`lock`, #62) wins over both and skips the default contrast read.
     Returns the layer names added so the caller can remove them on rebuild."""
     container = well.get_image(field)
-    data = container.get_image().get_array(mode="dask")[0, :, 0, :, :]  # (c,y,x) lazy
+    # #90: the same pyramid levels as the base `PHE [tile N]` layer, one channel
+    # each, so both layers always draw the same level with the same transform
+    # (a single full-res overlay sat a few px off the base at coarser levels).
+    levels = _pyramid_arrays(container)            # (c, y, x) per level, finest first
+    multiscale = len(levels) > 1
     names = []
     for k, i in enumerate(indices[:CAP]):
         locked_cmap, locked_limits = lock.style_for(labels[i]) if lock else (None, None)
         cmap = locked_cmap or (_hex_to_colormap(colors[i], labels[i]) if colors[i] else None)
         name = _layer_name(labels[i], field, tag_kind="PHE")
         layer = viewer.add_image(
-            data[i],
+            [lv[i] for lv in levels] if multiscale else levels[0][i],
             name=name,
             colormap=cmap or _PALETTE[k % len(_PALETTE)],
             blending="additive",
-            contrast_limits=locked_limits or _contrast_limits(data[i:i + 1]),
+            multiscale=multiscale,
+            # coarsest level = smallest read for the contrast window (as _add_store)
+            contrast_limits=locked_limits or _contrast_limits(levels[-1][i:i + 1]),
         )
         if lock is not None:
             rng = lock.range_for(labels[i])

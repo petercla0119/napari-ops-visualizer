@@ -46,7 +46,7 @@ class _Well:
 
 def test_every_per_field_layer_carries_tile_or_site(monkeypatch):
     v = _Viewer()
-    monkeypatch.setattr(sv, "_pyramid_arrays", lambda c, kind=None: [da.zeros((1, 4, 4), chunks=-1)])
+    monkeypatch.setattr(sv, "_pyramid_arrays", lambda c, kind=None: [da.zeros((2, 4, 4), chunks=-1)])   # 2 channels: the overlay picks channel 1 (#90)
     sv._add_store(v, _Well(), "443", "PHE")
     sv._add_store(v, _Well(), "135", "SBS")
     sv._add_labels(v, _Well().get_image("443"), "443", "PHE")

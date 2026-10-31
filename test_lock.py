@@ -67,7 +67,8 @@ class _FakeWell:
     def get_image(self, field):
         data = self._data
         img = type("Img", (), {"get_array": lambda self, mode=None: data})()
-        return type("Container", (), {"get_image": lambda self: img})()
+        # ngio-like: one pyramid level, addressed by path (#90)
+        return type("Container", (), {"level_paths": ["0"], "get_image": lambda self, path=None: img})()
 
 
 # ── 1. pure lock semantics ───────────────────────────────────────────────────────
