@@ -129,3 +129,17 @@ def test_show_phe_leaves_sbs_base_overlays_alone():
 
 def test_picker_is_built_from_picker_choices():
     assert "_picker_choices(self._ch_labels)" in inspect.getsource(sv.FieldNavigator.__init__)
+
+
+def test_sbs_base_overlay_clips_later_sites_to_new_ground(monkeypatch):
+    """The per-base overlays stay additive (all four colours at once), so across
+    sites they still need the overlap mask the translucent stack no longer uses:
+    a later site's pixels inside an earlier site's footprint are zeroed."""
+    T = lambda di, dj: np.array([[1.0, 0, di], [0, 1.0, dj], [0, 0, 1]])
+    monkeypatch.setattr(sv, "sbs_registration", lambda f, s: T(0, 0) if s == "150" else T(0, 2))
+    v = _Viewer()
+    names = sv._add_sbs_base_overlay(v, _Well([L0]), "419", ["150", "151"], [1])
+    assert names == ["SBS_G [site 150]", "SBS_G [site 151]"]
+    first, second = (np.asarray(ly.data) for ly in v.layers)
+    assert (first == np.asarray(L0[0, :, 1:2])).all()                       # primary untouched
+    assert (second[..., :2] == 0).all() and (second[..., 2:] == np.asarray(L0[0, :, 1:2])[..., 2:]).all()

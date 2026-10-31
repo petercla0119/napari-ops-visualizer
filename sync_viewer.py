@@ -699,13 +699,23 @@ def _add_sbs_base_overlay(viewer, sbs_well, field, sites, bases, lock=None) -> l
     while still following the cycle slider; registered onto the PHE tile like the
     SBS stack. Lock (#62) keyed by the `SBS_<base>` label, as for PHE markers."""
     names = []
+    built = []                                   # (affine, level-0 shape) of sites already drawn
     for site in sites:
         try:
             levels = _pyramid_arrays(sbs_well.get_image(site), kind="SBS")   # (cycle, base, y, x) per level
         except Exception as e:
             print(f"SBS base overlay: cannot open site {site}: {e}")
             continue
-        aff = _affine_for_ndim(sbs_registration(field, site), 4)
+        aff3 = sbs_registration(field, site)
+        if built and aff3 is not None:
+            # additive layers would double where sites overlap: zero this site's
+            # pixels on ground an earlier site already covers (lazy mask per level)
+            full = levels[0].shape[-1]
+            levels = [lv * ~m if (m := _overlap_mask(lv.shape[-2:], aff3, built, level_scale=full / lv.shape[-1])) is not None and m.any() else lv
+                      for lv in levels]
+        if aff3 is not None:
+            built.append((aff3, tuple(int(n) for n in levels[0].shape[-2:])))
+        aff = _affine_for_ndim(aff3, 4)
         multiscale = len(levels) > 1
         for k in bases:
             label = _pick_label(("SBS", k), [])
