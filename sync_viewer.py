@@ -430,10 +430,37 @@ def _pyramid_arrays(container, kind=None) -> list:
     return out
 
 
+# #98: coarsest pyramid level of the well mosaic, kept in memory by the prefetch
+# (url -> numpy, ~170 MB for plate 4 A/1) so the first Whole-well toggle does not
+# read it. `_show_whole_well` swaps it in for the lazy last level when shapes match.
+_WELL_COARSE: dict = {}
+
+
+def _well_prefetch(well_image_url, merge_parquet, placement_parquet):
+    """#98: warm the whole-well inputs in the background after the first field —
+    open the mosaic (cached), compute its coarsest level into `_WELL_COARSE`, and
+    build the canvas points (lru-cached). Zarr/parquet reads only; no Qt. Measured
+    on the VM this is ~6.5 s that used to sit inside the first toggle."""
+    try:
+        opened = _open_well_image(str(well_image_url))
+        if opened is None:
+            return
+        container, canvas = opened
+        levels = _pyramid_arrays(container)
+        coarse = levels[-1]
+        _WELL_COARSE[str(well_image_url)] = np.asarray(coarse.compute() if hasattr(coarse, "compute") else coarse)
+        _well_points_full(str(merge_parquet), str(placement_parquet), _canvas_key(canvas))
+        print("whole well: prefetched the coarsest level and the matched cells")
+    except Exception as e:
+        print(f"whole well: prefetch skipped ({e})")
+
+
+@functools.lru_cache(maxsize=1)
 def _open_well_image(url):
     """(container, positions_canvas attrs) for the well mosaic, or None when the
     store is absent/unreadable or lacks the canvas frame. Tolerant: a well without
-    a rendered image just has no Whole-well mode."""
+    a rendered image just has no Whole-well mode. Cached: the prefetch (#98) and
+    the toggle share one open (2 s over GCS)."""
     try:
         container = ngio.open_ome_zarr_container(str(url), mode="r")
     except Exception as e:
@@ -1658,6 +1685,9 @@ def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet, o
         return [], "Whole well: no well image for this well"
     container, canvas = opened
     pyramids = _pyramid_arrays(container)
+    coarse = _WELL_COARSE.get(str(well_image_url))          # #98: prefetched, in memory
+    if coarse is not None and len(pyramids) > 1 and tuple(coarse.shape) == tuple(pyramids[-1].shape):
+        pyramids[-1] = coarse
     viewer.layers.clear()
     names = []
     with _quiet_selection(viewer):
@@ -2039,6 +2069,13 @@ class FieldNavigator(Container):
         # NB: the first field is loaded AFTER the event loop starts (see
         # __main__), not here — loading before napari.run() blocks the window
         # from ever painting.
+
+    def _kick_well_prefetch(self):
+        """#98: start the whole-well prefetch once the first field has loaded."""
+        if getattr(self, "_prefetched", False):
+            return
+        self._prefetched = True
+        _start_thread(_well_prefetch, WELL_IMAGE_ZARR, MERGE_PARQUET, PLACEMENT_PARQUET, name="well-prefetch")
 
     def _start_match_count_scan(self):
         """#97: the per-tile match counts come from a scan of the merge parquet;
@@ -2564,6 +2601,7 @@ class FieldNavigator(Container):
         self._set_phe_checkbox_quietly(True)   # #69: a fresh field is visible again
         self._set_matches_checkbox_quietly(True)   # #89: same for the matches layer
         self._draw_gene_rings()   # #33: an active gene query follows the field
+        self._kick_well_prefetch()   # #98: once, after the first field is on screen
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
