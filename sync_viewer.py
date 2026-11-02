@@ -1211,6 +1211,16 @@ def _placement_for(placement_path):
     return _placement.load_placement(str(placement_path))["phenotype"]
 
 
+def _well_channel_plane(canvas, phe_index):
+    """#94: plane of phenotype channel `phe_index` inside the well mosaic, from the
+    canvas attrs brieflow's `render_well` writes (`channel_indices`, e.g. [4, 0] =
+    DAPI, MAP2), or None when the mosaic does not carry that channel."""
+    try:
+        return list(canvas.get("channel_indices", [])).index(int(phe_index))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 @functools.lru_cache(maxsize=1)
 def _canvas_for(well_image_url):
     """`positions_canvas` attrs of the well mosaic, read once; raises when absent."""
@@ -2154,8 +2164,9 @@ class FieldNavigator(Container):
 
     @property
     def _per_field(self):
+        # #94: the Channels picker stays enabled in Whole-well mode (it drives the mosaic slider there)
         return (self._jump, self._prev, self._next, self._load, self._view, self._show_phe, self._show_matches, self._show_sbs,
-                self._show_masks, self._outline, self._channels, self._show_channels, self._lock)
+                self._show_masks, self._outline, self._show_channels, self._lock)
 
     def _set_well_checkbox_quietly(self, value):
         """Flip the Whole well box without firing _toggle_well."""
@@ -2369,8 +2380,13 @@ class FieldNavigator(Container):
                               f"  — {n:,} in well {WELL}")
 
     def _on_channel_select(self, value):
-        """Picker selection changed: cap to CAP (with a visible warning) and rebuild."""
+        """Picker selection changed: cap to CAP (with a visible warning) and rebuild.
+        In Whole-well mode (#94) a pick moves the mosaic's channel slider instead."""
         idx = list(value or [])
+        if self._show_well.value:
+            if idx and not isinstance(idx[-1], tuple):   # SBS base picks have no well-mode meaning
+                self._pick_well_channel(idx[-1])
+            return
         if len(idx) > CAP:
             idx = idx[:CAP]
             self._status.value = f"Channel overlay capped at {CAP}"
@@ -2382,6 +2398,24 @@ class FieldNavigator(Container):
             self._show_channels.value = True
             return
         self._rebuild_overlay()
+
+    def _pick_well_channel(self, i):
+        """#94 (viewer half): show phenotype channel `i` in the `PHE well` mosaic by
+        moving the viewer's channel slider to its plane; no layer is built. A
+        channel the mosaic lacks (brieflow renders a subset) is reported instead."""
+        name = _pick_label(i, self._ch_labels)
+        try:
+            canvas = _canvas_for(WELL_IMAGE_ZARR)
+        except Exception as e:
+            self._status.value = f"Whole well: no canvas attrs ({e})"
+            return
+        plane = _well_channel_plane(canvas, i)
+        if plane is None:
+            have = ", ".join(str(c) for c in (canvas.get("channels") or []))
+            self._status.value = f"{name} is not in the well mosaic ({have})"
+            return
+        self._viewer.dims.set_current_step(0, plane)   # well view dims are (c, y, x)
+        self._status.value = f"Whole well: {name}"
 
     def _toggle_lock(self, value):
         """Lock channel style (#62). On: capture the current overlay layers' styles
