@@ -757,14 +757,45 @@ _MODALITY = {
 }
 
 
+def _start_thread(fn, *args, name=None):
+    """Daemon thread for I/O that must not block the UI (#97, #98). Workers only
+    read stores and write plain attributes; Qt objects stay on the GUI thread."""
+    import threading
+    th = threading.Thread(target=fn, args=args, daemon=True, name=name)
+    th.start()
+    return th
+
+
+def _gui_timer(callback, ms):
+    """A repeating QTimer on the GUI thread calling `callback`, or None when
+    there is no QApplication (tests, headless probes)."""
+    try:
+        from qtpy.QtCore import QTimer
+        from qtpy.QtWidgets import QApplication
+        if QApplication.instance() is None:
+            return None
+        t = QTimer()
+        t.setInterval(int(ms))
+        t.timeout.connect(callback)
+        t.start()
+        return t
+    except Exception:
+        return None
+
+
 def _phe_match_counts(parquet_path) -> dict:
-    """{tile: n PHE matches} from a single scan of the merge parquet's tile
-    column. Tolerant like the rest of the viewer: any read failure yields {}
+    """{tile: n PHE matches} — from the in-memory well table when it is warm
+    (#96, no I/O), else a single scan of the merge parquet's tile column.
+    Tolerant like the rest of the viewer: any read failure yields {}
     (all fields report 0) rather than raising."""
     try:
         col = _MODALITY["PHE"][0]  # "tile"
-        counts = ds.dataset(str(parquet_path)).to_table(columns=[col]) \
-                   .to_pandas()[col].value_counts()
+        warm = _warm_well_table(parquet_path)
+        if warm is not None:
+            counts = warm[col].value_counts()
+        else:
+            counts = ds.dataset(str(parquet_path)).to_table(columns=[col]) \
+                       .to_pandas()[col].value_counts()
         return {int(k): int(v) for k, v in counts.items()}
     except Exception as e:
         print(f"PHE match-count scan failed for {parquet_path}: {e}")
@@ -2004,16 +2035,38 @@ class FieldNavigator(Container):
             label="Field Navigator",
         )
         _compact(self, nav_row, gene_row)
+        self._start_match_count_scan()   # #97: off the UI thread; status says "…" until it lands
         # NB: the first field is loaded AFTER the event loop starts (see
         # __main__), not here — loading before napari.run() blocks the window
         # from ever painting.
 
-    def _phe_match_count(self, field) -> int:
-        """PHE matches for a field, from a one-shot cached scan of the merge
-        parquet. Most fields have zero matches (only ~768 tiles do), so showing
-        this lets prev/next skip past empty fields without a load."""
-        if self._phe_counts is None:
+    def _start_match_count_scan(self):
+        """#97: the per-tile match counts come from a scan of the merge parquet;
+        run it in a daemon thread so the first prev/next/load does not block.
+        The worker writes one attribute; a GUI-thread timer polls for it and
+        refreshes the status once it has landed (no cross-thread Qt calls)."""
+        def work():
             self._phe_counts = _phe_match_counts(MERGE_PARQUET)
+        th = _start_thread(work, name="phe-match-counts")
+        self._count_timer = _gui_timer(self._counts_landed, 300)
+        return th
+
+    def _counts_landed(self):
+        if self._phe_counts is None:
+            return
+        timer = getattr(self, "_count_timer", None)
+        if timer is not None:
+            with contextlib.suppress(Exception):
+                timer.stop()
+        self._update_status()
+
+    def _phe_match_count(self, field):
+        """PHE matches for a field from the background scan (#97): None while the
+        scan is still running, else the count (0 for a tile without matches).
+        Most fields have zero matches (only ~768 tiles do), so showing this lets
+        prev/next skip past empty fields without a load."""
+        if self._phe_counts is None:
+            return None
         try:
             return self._phe_counts.get(int(field), 0)
         except (TypeError, ValueError):
@@ -2026,7 +2079,7 @@ class FieldNavigator(Container):
         f = self._fields[self._idx]
         n = self._phe_match_count(f)
         self._status.value = (f"Field: {f}  ({self._idx + 1}/{len(self._fields)})"
-                              f"  —  {n} PHE matches")
+                              f"  —  {'…' if n is None else n} PHE matches")
         self._jump.value = f
 
     def _go_prev(self):
