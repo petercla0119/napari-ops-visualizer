@@ -2157,8 +2157,11 @@ class FieldNavigator(Container):
             self._view_events_off = False
 
     def _phe_image_names(self):
-        """Names of the current field's PHE image layers: the single-slider layer
-        plus the channel-overlay layers. Points, masks and SBS are not included."""
+        """Names of the PHE image layers the Show PHE box drives: in Whole-well
+        mode the mosaic (#121), else the field's single-slider layer plus the
+        channel-overlay layers. Points, masks and SBS are not included."""
+        if getattr(self._show_well, "value", False):
+            return {"PHE well"}
         return {_layer_name("PHE", self._fields[self._idx]),
                 *(n for n in self._overlay_names if not n.startswith("SBS_"))}   # #103: SBS base overlays are not PHE
 
@@ -2172,8 +2175,10 @@ class FieldNavigator(Container):
             self._sync_view_radio()
 
     def _toggle_matches(self, value):
-        """Show PHE matches (#89): flip visibility of this field's PHE matches layer only."""
-        name = _layer_name("PHE", self._fields[self._idx], "matches")
+        """Show PHE matches (#89): flip visibility of the PHE matches layer only —
+        the well points in Whole-well mode (#121), else this field's layer."""
+        name = "PHE well matches" if getattr(self._show_well, "value", False) \
+            else _layer_name("PHE", self._fields[self._idx], "matches")
         for ly in self._viewer.layers:
             if getattr(ly, "name", "") == name:
                 ly.visible = bool(value)
@@ -2260,8 +2265,9 @@ class FieldNavigator(Container):
 
     @property
     def _per_field(self):
-        # #94: the Channels picker stays enabled in Whole-well mode (it drives the mosaic slider there)
-        return (self._jump, self._prev, self._next, self._load, self._view, self._show_phe, self._show_matches, self._show_sbs,
+        # #94: the Channels picker stays enabled in Whole-well mode (it drives the mosaic slider there);
+        # #121: so do Show PHE and Show PHE matches (they drive the well layers there)
+        return (self._jump, self._prev, self._next, self._load, self._view, self._show_sbs,
                 self._show_masks, self._outline, self._show_channels, self._lock)
 
     def _set_well_checkbox_quietly(self, value):
@@ -2292,6 +2298,8 @@ class FieldNavigator(Container):
                 w.enabled = False
             self._show_tiles.visible = True           # #82: offer the tile-number box in well mode
             self._toggle_tiles(self._show_tiles.value)
+            self._set_phe_checkbox_quietly(True)      # #121: the well layers come up visible
+            self._set_matches_checkbox_quietly(True)
             self._draw_gene_rings()
             if self._hit >= 0:
                 self._show_hit()
