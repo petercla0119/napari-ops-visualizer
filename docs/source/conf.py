@@ -8,7 +8,7 @@ copyright = "2026, Claire Peterson"
 # The commit every page's content was checked against. Bump deliberately, after
 # re-verifying chapter 4 against the then-current viewer; the build-time
 # `release` below drifts on its own as the branch moves.
-DOCUMENTED_COMMIT = "a9afa2c"
+DOCUMENTED_COMMIT = "8c0f338"
 
 
 def _git(*args) -> str:
