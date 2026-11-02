@@ -1934,6 +1934,9 @@ class FieldNavigator(Container):
         # positions-rendered well mosaic + sampled matched cells. One canvas, one
         # mode — per-field widgets are disabled while it is on.
         self._show_well = CheckBox(text="Whole well", value=False)
+        # #82: tile numbers over the mosaic; the box only appears while Whole well is on
+        self._show_tiles = CheckBox(text="Show tile numbers", value=True, visible=False,
+                                    tooltip="Show or hide the PHE tile numbers on the well mosaic")
         self._well_names: list[str] = []
         # Gene query (issue #6): type a symbol → every matched cell of that gene
         # ringed on the well mosaic + a count; Previous / Next step the camera
@@ -1970,6 +1973,7 @@ class FieldNavigator(Container):
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
         self._lock.changed.connect(self._toggle_lock)
         self._show_well.changed.connect(self._toggle_well)
+        self._show_tiles.changed.connect(self._toggle_tiles)
         self._gene.changed.connect(self._on_gene_text)
         self._gene_list.changed.connect(self._pick_gene)
         self._find.clicked.connect(self._find_gene)
@@ -1985,7 +1989,7 @@ class FieldNavigator(Container):
                              layout="horizontal", labels=False)
         super().__init__(
             widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_masks, self._outline,
-                     self._channels, self._show_channels, self._lock, self._show_well,
+                     self._channels, self._show_channels, self._lock, self._show_well, self._show_tiles,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
         )
@@ -2179,6 +2183,8 @@ class FieldNavigator(Container):
             self._well_names = names
             for w in per_field:
                 w.enabled = False
+            self._show_tiles.visible = True           # #82: offer the tile-number box in well mode
+            self._toggle_tiles(self._show_tiles.value)
             self._draw_gene_rings()
             if self._hit >= 0:
                 self._show_hit()
@@ -2187,11 +2193,18 @@ class FieldNavigator(Container):
             if self._hit >= 0:
                 self._show_hit()
 
+    def _toggle_tiles(self, value):
+        """Show tile numbers (#82): flip visibility of the `PHE tile labels` layer."""
+        for ly in self._viewer.layers:
+            if getattr(ly, "name", "") == "PHE tile labels":
+                ly.visible = bool(value)
+
     def _leave_well_mode(self, field=None):
         """Back to tile mode: widgets on, then load `field` — default the current
         hit's tile when a gene query is active, else the field in the Go-to box."""
         for w in self._per_field:
             w.enabled = True
+        self._show_tiles.visible = False          # #82: well-mode-only control
         self._well_names = []
         if field is None and self._hit >= 0 and self._gene_hits is not None:
             field = str(int(self._gene_hits.iloc[self._hit]["tile"]))

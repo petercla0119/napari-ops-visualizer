@@ -101,3 +101,31 @@ def test_tile_labels_are_skipped_when_the_placement_is_unreadable(monkeypatch):
     monkeypatch.setattr(sv, "_placement_for", lambda p: (_ for _ in ()).throw(OSError("no placement")))
     names, _ = sv._show_whole_well(v, "gs://x/phenotype_well.zarr", "m.parquet", "p.parquet")
     assert names == ["PHE well"]
+
+
+# ── Show tile numbers checkbox: only while Whole well is on ──────────────────────
+import inspect
+
+
+class _VisLayer:
+    def __init__(self, name): self.name, self.visible = name, True
+
+
+def test_toggle_tiles_flips_only_the_label_layer():
+    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
+    nav._viewer = type("V", (), {"layers": [_VisLayer("PHE well"), _VisLayer("PHE well matches"), _VisLayer("PHE tile labels")]})()
+    nav._toggle_tiles(False)
+    assert [ly.visible for ly in nav._viewer.layers] == [True, True, False]
+    nav._toggle_tiles(True)
+    assert all(ly.visible for ly in nav._viewer.layers)
+
+
+def test_checkbox_is_wired_and_only_visible_in_well_mode():
+    init = inspect.getsource(sv.FieldNavigator.__init__)
+    assert 'CheckBox(text="Show tile numbers", value=True, visible=False' in init
+    assert "self._show_tiles.changed.connect(self._toggle_tiles)" in init
+    assert "self._show_well, self._show_tiles," in init                      # right under Whole well in the dock
+    on = inspect.getsource(sv.FieldNavigator._toggle_well)
+    assert "self._show_tiles.visible = True" in on and "self._toggle_tiles(self._show_tiles.value)" in on
+    assert "self._show_tiles.visible = False" in inspect.getsource(sv.FieldNavigator._leave_well_mode)
+    assert "self._show_tiles" not in inspect.getsource(sv.FieldNavigator._per_field.fget)   # not a per-field control
