@@ -317,8 +317,8 @@ def test_load_field_wires_overlay_with_real_zarr(tmp_path, monkeypatch):
     # labels load when masks are requested (SBS carries cells + nuclei)
     assert any(ly.kind == "labels" for ly in viewer.layers)
 
-    # SBS matches for site 0 -> two points at (i_1, j_1), NaN gene -> unmapped
-    sbs_pts = viewer.layers["SBS matches [site 0]"]
+    # SBS matches: one layer per tile since #115, named by the PHE tile; site 0 -> two points at (i_1, j_1), NaN gene -> unmapped
+    sbs_pts = viewer.layers["SBS matches [tile 0]"]
     assert sbs_pts.kind == "points"
     assert sbs_pts.data.shape == (2, 2)
     assert sbs_pts.data.tolist() == [[10.0, 11.0], [20.0, 21.0]]

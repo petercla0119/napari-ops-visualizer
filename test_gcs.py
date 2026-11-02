@@ -52,6 +52,11 @@ def test_aligned_paths_follow_the_plate_knob():
 def test_plate_env_drives_all_three_paths(monkeypatch):
     # #11 acceptance: PLATE=5 alone → aligned_5 zarrs + plate-5 merge; overrides still win.
     import importlib
+    import os
+    # #112: the final reload below must see the suite's real environment again
+    # (conftest's fixture path), not an emptied one, or every later module sees
+    # the launcher default paths.
+    orig = {k: os.environ.get(k) for k in ("PHE_ZARR", "SBS_ZARR", "MERGE_PARQUET", "PLATE", "BRIEFLOW_OUTPUT")}
     for k in ("PHE_ZARR", "SBS_ZARR", "MERGE_PARQUET", "PLATE"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("BRIEFLOW_OUTPUT", "gs://bkt/run/brieflow_output")
@@ -70,8 +75,11 @@ def test_plate_env_drives_all_three_paths(monkeypatch):
         mod = importlib.reload(sv)
         assert mod._PLATE == "7"                                 # no PLATE → derived from the zarr name
     finally:
-        for k in ("PHE_ZARR", "SBS_ZARR", "MERGE_PARQUET", "PLATE", "BRIEFLOW_OUTPUT"):
-            monkeypatch.delenv(k, raising=False)
+        for k, v in orig.items():
+            if v is None:
+                monkeypatch.delenv(k, raising=False)
+            else:
+                monkeypatch.setenv(k, v)
         importlib.reload(sv)
 
 
