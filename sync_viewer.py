@@ -1935,7 +1935,7 @@ class FieldNavigator(Container):
         # mode — per-field widgets are disabled while it is on.
         self._show_well = CheckBox(text="Whole well", value=False)
         # #82: tile numbers over the mosaic; the box only appears while Whole well is on
-        self._show_tiles = CheckBox(text="Show tile numbers", value=True, visible=False,
+        self._show_tiles = CheckBox(text="Show PHE tile numbers", value=True, visible=False,
                                     tooltip="Show or hide the PHE tile numbers on the well mosaic")
         self._well_names: list[str] = []
         # Gene query (issue #6): type a symbol → every matched cell of that gene

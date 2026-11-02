@@ -122,7 +122,7 @@ def test_toggle_tiles_flips_only_the_label_layer():
 
 def test_checkbox_is_wired_and_only_visible_in_well_mode():
     init = inspect.getsource(sv.FieldNavigator.__init__)
-    assert 'CheckBox(text="Show tile numbers", value=True, visible=False' in init
+    assert 'CheckBox(text="Show PHE tile numbers", value=True, visible=False' in init
     assert "self._show_tiles.changed.connect(self._toggle_tiles)" in init
     assert "self._show_well, self._show_tiles," in init                      # right under Whole well in the dock
     on = inspect.getsource(sv.FieldNavigator._toggle_well)
