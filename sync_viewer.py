@@ -1145,6 +1145,22 @@ def canvas_points(df, placement, canvas):
     return coords, features, len(df) - len(sub)
 
 
+def tile_centres(placement, canvas):
+    """#82: canvas (row, col) of every PHE tile's pixel centre, plus the tile ids
+    as text — one label per tile on the well mosaic, through the same placement
+    and canvas frame as `canvas_points`."""
+    import placement as _placement
+
+    origin = np.asarray(canvas["origin_um"], dtype=float)
+    upp = float(canvas["um_per_px"])
+    h, w = placement["dimensions"]
+    tiles = [int(t) for t in placement["tiles"].index]
+    if not tiles:
+        return np.empty((0, 2)), []
+    xy = np.array([_placement.tile_pixel_to_um(placement, t, [[(h - 1) / 2, (w - 1) / 2]])[0] for t in tiles])
+    return ((xy - origin) / upp - 0.5)[:, ::-1], [str(t) for t in tiles]
+
+
 # The whole-well inputs are read once and kept: the Whole-well toggle and the gene
 # query (#6) share them, so a query after the toggle costs no I/O. maxsize=1 =
 # one well per process (the viewer is one well per launch). Failures raise, so a
@@ -1639,6 +1655,24 @@ def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet, o
                                  WELL_POINTS_MAX, on_status=on_status or print, total=total)
             with contextlib.suppress(Exception):
                 layer.metadata["viewport"] = vp   # keeps it alive; handy for debugging
+        # #82: tile numbers at the tile centres, so a region of the mosaic maps to
+        # a Go-to-field id. Text only (transparent 1-px points); removed with the
+        # other well layers. A missing placement just means no labels.
+        try:
+            centres, labels = tile_centres(_placement_for(str(placement_parquet)), canvas)
+            if labels:
+                viewer.add_points(
+                    centres,
+                    name="PHE tile labels",
+                    features={"tile": labels},
+                    text={"string": "{tile}", "size": 12, "color": "yellow", "anchor": "center"},
+                    size=1,
+                    face_color="transparent",
+                    border_width=0,
+                )
+                names.append("PHE tile labels")
+        except Exception as e:
+            print(f"whole well: no tile labels ({e})")
     viewer.reset_view()
     shape = tuple(int(v) for v in pyramids[0].shape[-2:])
     status = (f"Whole well: {len(pyramids)} levels {shape}, "
