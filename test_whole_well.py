@@ -105,6 +105,7 @@ def test_load_well_points_samples_to_limit_and_tolerates_bad_paths(tmp_path):
     n = 300
     df = pd.DataFrame({
         "tile": rng.choice([0, 320, 640, 959], n),
+        "site": rng.choice([1, 2], n),   # #115: `site` is a well-table column now
         "i_0": rng.uniform(0, 3199, n), "j_0": rng.uniform(0, 3199, n),
         "cell_barcode_0": ["ACGT"] * n, "gene_symbol_0": ["G"] * n, "distance": rng.uniform(0, 3, n),
         "unrelated_wide_column": np.zeros(n),

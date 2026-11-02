@@ -89,7 +89,7 @@ def test_warm_cache_serves_phe_fields_without_a_new_scan(tmp_path, monkeypatch):
 def test_warm_cache_for_another_parquet_is_not_used(tmp_path, monkeypatch):
     p = _parquet(tmp_path); sv._well_table.cache_clear()
     other = tmp_path / "other.parquet"
-    pd.DataFrame({"tile": [7], "i_0": [9.0], "j_0": [9.0], "cell_barcode_0": ["q"], "gene_symbol_0": ["Q"], "distance": [0.0]}).to_parquet(other)
+    pd.DataFrame({"tile": [7], "site": [1], "i_0": [9.0], "j_0": [9.0], "cell_barcode_0": ["q"], "gene_symbol_0": ["Q"], "distance": [0.0]}).to_parquet(other)
     sv._well_table(str(other))
     monkeypatch.setattr(sv, "WELL_TABLE_EAGER_ROWS", 0)
     scans = _count_scans(monkeypatch)

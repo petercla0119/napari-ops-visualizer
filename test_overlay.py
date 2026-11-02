@@ -424,6 +424,7 @@ def test_load_field_loads_sbs_at_matched_site(monkeypatch, merge_parquet):
     calls = []
     monkeypatch.setattr(sv, "_load_modality",
                         lambda viewer, well, field, tag, **kw: calls.append((tag, field)))
+    monkeypatch.setattr(sv, "_add_sbs_points", lambda *a, **k: None)   # #115: the points layer is built separately
     viewer = types.SimpleNamespace(layers=[], reset_view=lambda: None)
     sv._load_field(viewer, "sbs", "phe", "1", show_sbs=True)
     assert calls == [("PHE", "1"), ("SBS", "5")]
@@ -434,6 +435,7 @@ def test_load_field_falls_back_to_phe_index_when_unmatched(monkeypatch, merge_pa
     calls = []
     monkeypatch.setattr(sv, "_load_modality",
                         lambda viewer, well, field, tag, **kw: calls.append((tag, field)))
+    monkeypatch.setattr(sv, "_add_sbs_points", lambda *a, **k: None)
     viewer = types.SimpleNamespace(layers=[], reset_view=lambda: None)
     sv._load_field(viewer, "sbs", "phe", "7", show_sbs=True)
     assert calls == [("PHE", "7"), ("SBS", "7")]

@@ -31,7 +31,7 @@ def _nav(viewer, monkeypatch, masks=False):
     nav._viewer, nav._sbs, nav._fields, nav._idx, nav._containers = viewer, object(), ["443"], 0, {}
     nav._show_masks = type("CB", (), {"value": masks})()
     calls = []
-    def fake_load(v, well, site, tag, visible=True, with_labels=False, affine=None):
+    def fake_load(v, well, site, tag, visible=True, with_labels=False, affine=None, with_points=True, labels_visible=True):
         calls.append((site, with_labels))
         v.layers.append(_Layer(f"SBS [site {site}]")); v.layers.append(_Layer(f"SBS matches [site {site}]"))
         if with_labels:

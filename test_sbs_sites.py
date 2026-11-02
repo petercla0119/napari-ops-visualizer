@@ -48,7 +48,7 @@ def test_sbs_sites_for_falls_back_to_the_phe_index(monkeypatch):
 
 def _recorders(monkeypatch, sites):
     calls = []
-    def fake_load(v, well, site, tag, visible=True, with_labels=False, affine=None):
+    def fake_load(v, well, site, tag, visible=True, with_labels=False, affine=None, with_points=True, labels_visible=True):
         calls.append((tag, site, affine, with_labels))
         v.layers.append(_Layer(f"{tag} [{'site' if tag == 'SBS' else 'tile'} {site}]"))
         return object()
