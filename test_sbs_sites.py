@@ -138,3 +138,14 @@ def test_sbs_stack_is_translucent_and_phe_stays_additive():
     sv._add_store(v, _Well([cyc]), "443", "PHE")
     assert v.layers[0].kw["blending"] == "translucent" and v.layers[1].kw["blending"] == "additive"
     assert (np.asarray(v.layers[0].data) == 7).all()
+
+
+def test_sbs_stack_default_opacity_lets_phe_show_through():
+    """#130: translucent at opacity 1 hid the PHE image under the SBS site in the
+    Both view; 0.6 shows both without touching the layer controls. PHE stays at 1."""
+    cyc = da.from_array(np.full((1, 2, 3, 4, 4), 7, dtype="uint16"), chunks=-1)
+    v = _V()
+    sv._add_store(v, _Well([cyc]), "150", "SBS", affine=_T(0, 0))
+    sv._add_store(v, _Well([cyc]), "443", "PHE")
+    assert v.layers[0].kw["opacity"] == sv.SBS_OPACITY == 0.6
+    assert "opacity" not in v.layers[1].kw

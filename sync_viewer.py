@@ -321,6 +321,10 @@ _PALETTE = ["blue", "green", "red", "magenta", "yellow", "cyan", "orange", "purp
 # napari 0.9 (2026-10-30). Whole-well mode keeps its (c, y, x) mosaic.
 _BROADCAST_SCALE = 1000
 
+# #130: the SBS stack is drawn translucent (#84), so at opacity 1 it hides the
+# PHE image under it in the Both view; 0.6 shows both. The layer slider adjusts.
+SBS_OPACITY = 0.6
+
 
 def _parse_base_order(value) -> list[str]:
     """SBS base-channel order along the stack's `z` axis. Default = brieflow's
@@ -586,6 +590,8 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=
     pyramids = _pyramid_arrays(container, kind=kind)
     multiscale = len(pyramids) > 1
     extra = {}
+    if kind == "SBS":
+        extra["opacity"] = SBS_OPACITY
     if kind == "PHE":
         # stretch the two singleton (cycle, base) axes so PHE shows at every
         # SBS slider position; its own channel axis keeps scale 1
