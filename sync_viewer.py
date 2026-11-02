@@ -839,9 +839,13 @@ def matched_sbs_sites(parquet_path, field_id) -> list[int]:
     tile 419 ↔ 150 + 151), and each needs its own registered SBS stack.
     """
     try:
-        sites = ds.dataset(str(parquet_path)).to_table(
-            filter=(ds.field("tile") == int(field_id)), columns=["site"],
-        ).to_pandas()["site"]
+        warm = _warm_well_table(parquet_path)               # #115: no I/O when the table is in memory
+        if warm is not None and "site" in warm.columns:
+            sites = warm.loc[warm["tile"] == int(field_id), "site"]
+        else:
+            sites = ds.dataset(str(parquet_path)).to_table(
+                filter=(ds.field("tile") == int(field_id)), columns=["site"],
+            ).to_pandas()["site"]
     except Exception as e:
         print(f"matched site: cannot resolve PHE tile {field_id!r}: {e}")
         return []
@@ -1223,7 +1227,7 @@ def tile_centres(placement, canvas):
 # query (#6) share them, so a query after the toggle costs no I/O. maxsize=1 =
 # one well per process (the viewer is one well per launch). Failures raise, so a
 # bad read is never cached; callers keep their tolerant try/except.
-_WELL_COLS = ["tile", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"]
+_WELL_COLS = ["tile", "site", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"]   # `site`: #115
 
 # #96: below this many rows the first PHE field reads the whole well table once
 # (0.85 s for 593k rows on the VM, vs 0.6-0.7 s per per-field pushdown) and every
@@ -1753,8 +1757,88 @@ def _show_whole_well(viewer, well_image_url, merge_parquet, placement_parquet, o
     return names, status
 
 
+def _add_sbs_points(viewer, field, sites, affines, visible: bool = True):
+    """#115: ONE `SBS matches [tile N]` points layer for every overlapping site,
+    each site's points pre-registered through its affine (so the layer needs
+    none), with a `site` feature. One Qt controls widget instead of one per site."""
+    coords_all, feats_all = [], {}
+    for site, aff in zip(sites, affines):
+        try:
+            coords, feats = load_field_matches(MERGE_PARQUET, site, "SBS")
+        except Exception as e:
+            print(f"SBS matches load failed for site {site}: {e}")
+            continue
+        if not len(coords):
+            continue
+        if aff is not None:
+            pts = np.c_[coords, np.ones(len(coords))] @ np.asarray(aff, dtype=float).T
+            coords = pts[:, :2]
+        coords_all.append(coords)
+        for k, v in feats.items():
+            feats_all.setdefault(k, []).extend(list(v))
+        feats_all.setdefault("site", []).extend([str(site)] * len(coords))
+    if not coords_all:
+        return
+    layer = viewer.add_points(
+        np.concatenate(coords_all),
+        name=_layer_name("SBS", field, "matches", tag_kind="PHE"),
+        features=feats_all,
+        face_color="gene",
+        face_color_cycle=_PALETTE,
+        size=_POINT_SIZE,
+        visible=visible,
+        affine=None,
+    )
+    _mirror_current_style(layer, track_global_size=True)
+
+
+def _gui_single_shot(fn):
+    """Run `fn` after the current event returns (QTimer.singleShot(0)) so the
+    layers already added get painted first; inline when there is no QApplication."""
+    try:
+        from qtpy.QtCore import QTimer
+        from qtpy.QtWidgets import QApplication
+        if QApplication.instance() is not None:
+            QTimer.singleShot(0, fn)
+            return
+    except Exception:
+        pass
+    fn()
+
+
+def _build_sbs(viewer, sbs_well, field, sites, with_labels, containers, defer=None):
+    """#84/#115: the SBS stacks for `sites` (most-matched first). The first site's
+    image (+ visible masks) and ONE points layer for all sites are built now;
+    the other sites' images (+ hidden masks) go through `defer` when given, so
+    the tile paints before the secondary sites are built."""
+    affines = [sbs_registration(field, s) for s in sites]
+
+    def one(site, aff, labels_visible):
+        c = _load_modality(viewer, sbs_well, site, "SBS", visible=True, with_labels=with_labels,
+                           affine=aff, with_points=False, labels_visible=labels_visible)
+        if c is not None and containers is not None:
+            containers["SBS"] = c
+
+    with _quiet_selection(viewer):
+        one(sites[0], affines[0], True)
+        _add_sbs_points(viewer, field, sites, affines)
+    rest = list(zip(sites[1:], affines[1:]))
+    if not rest:
+        return
+
+    def build_rest():
+        with _quiet_selection(viewer):
+            for site, aff in rest:
+                one(site, aff, False)
+    if defer is None:
+        build_rest()
+    else:
+        defer(build_rest)
+
+
 def _load_modality(viewer: napari.Viewer, well, field: str, tag: str,
-                   visible: bool = True, with_labels: bool = False, affine=None):
+                   visible: bool = True, with_labels: bool = False, affine=None,
+                   with_points: bool = True, labels_visible: bool = True):
     """Add one modality's image (+ optionally labels) + matched-cell points.
 
     Each napari layer synchronously builds a Qt controls widget as it's inserted;
@@ -1771,8 +1855,9 @@ def _load_modality(viewer: napari.Viewer, well, field: str, tag: str,
         container = None
 
     if container is not None and with_labels:
-        _add_labels(viewer, container, field, tag, visible=visible, affine=affine)
-    _add_points(viewer, field, tag, visible=visible, affine=affine)
+        _add_labels(viewer, container, field, tag, visible=visible and labels_visible, affine=affine)
+    if with_points:
+        _add_points(viewer, field, tag, visible=visible, affine=affine)
 
     print(f"  {tag} field {field} built in {perf_counter() - t0:.1f}s")
     return container
@@ -1820,7 +1905,7 @@ def _quiet_selection(viewer: napari.Viewer):
 
 def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
                 show_sbs: bool = False, show_masks: bool = False,
-                containers: dict | None = None):
+                containers: dict | None = None, defer=None):
     """Clear layers and load the phenotype view for `field`.
 
     Default view is the phenotype image + aligned SBS gene names overlaid on it.
@@ -1839,12 +1924,7 @@ def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
         if containers is not None and c is not None:
             containers["PHE"] = c
         if show_sbs:
-            for site in _sbs_sites_for(field):           # #84: one stack per overlapping site
-                c = _load_modality(viewer, sbs_well, site, "SBS",
-                                   visible=True, with_labels=show_masks,
-                                   affine=sbs_registration(field, site))
-                if containers is not None and c is not None:
-                    containers["SBS"] = c
+            _build_sbs(viewer, sbs_well, field, _sbs_sites_for(field), show_masks, containers, defer=defer)
     with contextlib.suppress(Exception):
         viewer.dims.axis_labels = _tile_axis_labels()     # #88: name the stacked sliders
     viewer.reset_view()
@@ -2214,14 +2294,9 @@ class FieldNavigator(Container):
         if value and not has_image:
             for ly in [ly for ly in list(self._viewer.layers) if ly.name.startswith("SBS ")]:
                 self._viewer.layers.remove(ly)      # rebuild the full stack, no duplicates
-            with _quiet_selection(self._viewer):
-                field = self._fields[self._idx]
-                for site in _sbs_sites_for(field):       # #84: one stack per overlapping site
-                    c = _load_modality(self._viewer, self._sbs, site,
-                                       "SBS", visible=True, with_labels=self._show_masks.value,
-                                       affine=sbs_registration(field, site))
-                    if c is not None:
-                        self._containers["SBS"] = c
+            field = self._fields[self._idx]
+            _build_sbs(self._viewer, self._sbs, field, _sbs_sites_for(field), self._show_masks.value,
+                       self._containers, defer=_gui_single_shot)   # #115: secondary sites after the first paint
         else:
             for ly in self._viewer.layers:
                 if ly.name.startswith("SBS "):
@@ -2629,7 +2704,7 @@ class FieldNavigator(Container):
         self._update_status()
         _load_field(self._viewer, self._sbs, self._phe, self._fields[self._idx],
                     show_sbs=self._show_sbs.value, show_masks=self._show_masks.value,
-                    containers=self._containers)
+                    containers=self._containers, defer=_gui_single_shot)   # #115
         # _load_field cleared+rebuilt layers, dropping the old hover callback; re-wire it.
         if self._show_masks.value:
             self._attach_cell_identity()

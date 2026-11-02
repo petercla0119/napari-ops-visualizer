@@ -114,7 +114,8 @@ def test_sbs_registration_is_tolerant_and_wired_at_both_sbs_build_sites(monkeypa
     monkeypatch.setattr(sv, "PLACEMENT_PARQUET", "/nonexistent/positions_placement.parquet")
     sv._full_placement_for.cache_clear()
     assert sv.sbs_registration("443", "135") is None       # no placement → unregistered, no raise
-    # #86: Show pheno masks no longer builds SBS masks, so only the two SBS build paths register
-    src = inspect.getsource(sv._load_field) + inspect.getsource(sv.FieldNavigator._toggle_sbs)
-    assert src.count("sbs_registration(field, site)") == 2
+    # #86: Show pheno masks no longer builds SBS masks; #115: both SBS build paths go through _build_sbs,
+    # which registers every site once
+    assert "sbs_registration(field, s)" in inspect.getsource(sv._build_sbs)
+    assert "_build_sbs(" in inspect.getsource(sv._load_field) and "_build_sbs(" in inspect.getsource(sv.FieldNavigator._toggle_sbs)
     assert "sbs_registration" not in inspect.getsource(sv.FieldNavigator._toggle_masks)
