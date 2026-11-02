@@ -677,6 +677,67 @@ class ChannelStyleLock:
         except Exception as e:
             print(f"style lock: cannot track {marker}: {e}")
 
+    # ── base PHE layer, per channel index (#91) ──────────────────────────────────
+    @staticmethod
+    def base_key(channel) -> str:
+        """Store key for the base `PHE [tile N]` layer's channel `channel`."""
+        return f"PHE ch {int(channel)}"
+
+    def _apply(self, layer, key):
+        """Put the stored style for `key` on `layer`; True when something was applied."""
+        cmap, limits = self.style_for(key)
+        if limits is None:
+            return False
+        self._applying = True
+        try:
+            rng = self.range_for(key)
+            if rng is not None:
+                layer.contrast_limits_range = rng
+            if cmap is not None:
+                layer.colormap = cmap
+            layer.contrast_limits = limits
+        finally:
+            self._applying = False
+        return True
+
+    def apply_base(self, layer, channel):
+        """A fresh field's PHE layer comes up in the stored style of the channel shown."""
+        return self._apply(layer, self.base_key(channel))
+
+    def attach_base(self, layer, viewer, axis: int = 0):
+        """Track the base PHE layer per channel index: adjustments are remembered
+        under the channel the slider shows, and moving the slider reapplies that
+        channel's stored style. One slider hook at a time (a new field's layer
+        replaces the previous one)."""
+        self._applying = getattr(self, "_applying", False)
+
+        def _channel():
+            try:
+                return int(viewer.dims.current_step[axis])
+            except Exception:
+                return 0
+
+        def _capture(_evt=None, ly=layer):
+            if getattr(self, "_applying", False):
+                return
+            self.remember(self.base_key(_channel()), ly.colormap, ly.contrast_limits,
+                          getattr(ly, "contrast_limits_range", None))
+
+        def _on_step(_evt=None, ly=layer):
+            self._apply(ly, self.base_key(_channel()))
+
+        try:
+            layer.events.colormap.connect(_capture)
+            layer.events.contrast_limits.connect(_capture)
+            old = getattr(self, "_base_step_cb", None)
+            if old is not None:
+                with contextlib.suppress(Exception):
+                    viewer.dims.events.current_step.disconnect(old)
+            viewer.dims.events.current_step.connect(_on_step)
+            self._base_step_cb = _on_step
+        except Exception as e:
+            print(f"style lock: cannot track the base PHE layer: {e}")
+
 
 def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None) -> list[str]:
     """Additive per-channel overlay for the picker-selected `indices` (capped at
@@ -2611,6 +2672,27 @@ class FieldNavigator(Container):
                 with contextlib.suppress(Exception):
                     self._style_lock.remember(marker, ly.colormap, ly.contrast_limits,
                                               getattr(ly, "contrast_limits_range", None))
+        base = self._phe_base_layer()          # #91: the shown channel of the base PHE layer too
+        if base is not None:
+            with contextlib.suppress(Exception):
+                self._style_lock.remember(self._style_lock.base_key(self._viewer.dims.current_step[0]),
+                                          base.colormap, base.contrast_limits,
+                                          getattr(base, "contrast_limits_range", None))
+
+    def _phe_base_layer(self):
+        """The current field's `PHE [tile N]` layer, or None (whole-well mode, not loaded)."""
+        name = _layer_name("PHE", self._fields[self._idx])
+        return next((ly for ly in self._viewer.layers if getattr(ly, "name", "") == name), None)
+
+    def _lock_base_layer(self):
+        """#91: after a field load, hook the new base PHE layer into the lock and
+        bring up the stored style of the channel the slider shows."""
+        base = self._phe_base_layer()
+        if base is None:
+            return
+        self._style_lock.attach_base(base, self._viewer)
+        with contextlib.suppress(Exception):
+            self._style_lock.apply_base(base, self._viewer.dims.current_step[0])
 
     def _rebuild_overlay(self):
         """Remove any prior overlay layers, then (re)build for the current field
@@ -2711,6 +2793,7 @@ class FieldNavigator(Container):
         # Layers were cleared too, so re-apply the remembered channel overlay.
         self._overlay_names = []
         self._rebuild_overlay()
+        self._lock_base_layer()                # #91: per-channel style on the base PHE layer
         self._set_phe_checkbox_quietly(True)   # #69: a fresh field is visible again
         self._set_matches_checkbox_quietly(True)   # #89: same for the matches layer
         self._draw_gene_rings()   # #33: an active gene query follows the field

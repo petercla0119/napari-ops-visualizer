@@ -158,9 +158,10 @@ def test_ticking_lock_captures_the_current_overlay_layers():
     ly = nav._viewer.add_image(None, name="MAP2 [tile 22]", colormap="green", contrast_limits=[7.0, 70.0])
     nav._viewer.add_image(None, name="PHE [tile 22]", colormap="gray", contrast_limits=[0.0, 1.0])  # not an overlay layer
     nav._overlay_names = ["MAP2 [tile 22]"]
+    nav._fields, nav._idx = ["22"], 0                           # #91: the base layer is looked up by field
     nav._toggle_lock(True)
     assert nav._style_lock.style_for("MAP2") == ("green", (7.0, 70.0))
-    assert "PHE" not in nav._style_lock.styles
+    assert "PHE" not in nav._style_lock.styles                 # the base layer is keyed per channel (#91), never by marker
     nav._toggle_lock(False)
     assert nav._style_lock.styles == {} and nav._style_lock.on is False
 
@@ -200,5 +201,6 @@ def test_ticking_lock_captures_the_range_of_current_layers():
     ly = nav._viewer.add_image(None, name="MAP2 [tile 22]", colormap="green", contrast_limits=[7.0, 70.0])
     ly.contrast_limits_range = (0.0, 500.0)
     nav._overlay_names = ["MAP2 [tile 22]"]
+    nav._fields, nav._idx = ["22"], 0
     nav._toggle_lock(True)
     assert nav._style_lock.range_for("MAP2") == (0.0, 500.0)
