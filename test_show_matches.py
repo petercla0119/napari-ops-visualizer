@@ -19,6 +19,7 @@ def _nav(names):
     nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
     nav._viewer = type("V", (), {"layers": [_Layer(n) for n in names]})()
     nav._fields, nav._idx = ["443"], 0
+    nav._show_well = type("CB", (), {"value": False})()   # #121: tile mode
     return nav
 
 
@@ -43,5 +44,5 @@ def test_checkbox_is_wired_and_resets_on_load():
     assert 'CheckBox(text="Show PHE matches", value=True' in init
     assert "self._show_matches.changed.connect(self._toggle_matches)" in init
     assert "self._show_phe, self._show_matches," in init                 # right under Show PHE in the dock
-    assert "self._show_matches" in inspect.getsource(sv.FieldNavigator._per_field.fget)   # disabled in Whole-well mode
+    assert "self._show_matches" not in inspect.getsource(sv.FieldNavigator._per_field.fget)   # #121: enabled in Whole-well mode too
     assert "self._set_matches_checkbox_quietly(True)" in inspect.getsource(sv.FieldNavigator._go_load)

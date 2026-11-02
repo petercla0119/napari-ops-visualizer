@@ -126,6 +126,7 @@ def test_show_phe_leaves_sbs_base_overlays_alone():
     nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
     nav._fields, nav._idx = ["419"], 0
     nav._overlay_names = ["DAPI [tile 419]", "SBS_G [site 150]"]
+    nav._show_well = type("CB", (), {"value": False})()   # #121: tile mode
     assert nav._phe_image_names() == {"PHE [tile 419]", "DAPI [tile 419]"}
 
 

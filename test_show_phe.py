@@ -20,6 +20,7 @@ def _nav(names, overlay=()):
     nav._viewer = type("V", (), {"layers": [_Layer(n) for n in names]})()
     nav._fields, nav._idx = ["443"], 0
     nav._overlay_names = list(overlay)
+    nav._show_well = type("CB", (), {"value": False})()   # #121: tile mode
     return nav
 
 
@@ -45,6 +46,6 @@ def test_checkbox_is_wired_and_resets_on_load():
     assert 'CheckBox(text="Show PHE", value=True' in init
     assert "self._show_phe.changed.connect(self._toggle_phe)" in init
     assert "nav_row, self._view, self._show_phe," in init          # near the field-load controls, after the View radio (#88)
-    assert "self._show_phe" in inspect.getsource(sv.FieldNavigator._per_field.fget)
+    assert "self._show_phe" not in inspect.getsource(sv.FieldNavigator._per_field.fget)   # #121: enabled in Whole-well mode too
     load = inspect.getsource(sv.FieldNavigator._go_load)
     assert "self._set_phe_checkbox_quietly(True)" in load          # new field -> visible again
