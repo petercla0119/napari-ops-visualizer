@@ -18,6 +18,8 @@ The viewer has no config file. Every knob is an environment variable, read eithe
 | `PLACEMENT_PARQUET` | `<BRIEFLOW_OUTPUT>/merge/parquets/<PLATE>/<row>/<col>/positions_placement.parquet` | `sync_viewer.py` | both (whole-well placement, SBS registration) | `PLACEMENT_PARQUET=/tmp/positions_placement.parquet` |
 | `WELL_POINTS_MAX` | `150000` (the launcher forwards it only when you set it) | `sync_viewer.py`, `run-napari-gcp.sh` | whole-well | `WELL_POINTS_MAX=100000` |
 | `PHE_OVERLAY_CAP` | `8` | `sync_viewer.py` | tile | `PHE_OVERLAY_CAP=4` |
+| `PHE_MASKS_VISIBLE` | `cells` (`all` and `none` accepted) | `sync_viewer.py`, `run-napari-gcp.sh` | tile | `PHE_MASKS_VISIBLE=cells,nuclei` |
+| `SBS_BASE_ORDER` | `DAPI,G,T,A,C` (brieflow's default base order along the SBS stack's base axis) | `sync_viewer.py` | tile | `SBS_BASE_ORDER=DAPI,A,C,G,T` |
 | `PHE_CHANNEL_LABELS` | unset in the viewer; the GCP launcher sets `MAP2,STMN2_CE,STMN2_FL,TDP43,DAPI,TOMM20,FUS,DAPI_round2` | `sync_viewer.py`, `run-napari-gcp.sh` | both | `PHE_CHANNEL_LABELS=DAPI,GFP,RFP` |
 | `NUMBA_CACHE_DIR` | `/cache/numba` inside the GCP container; `/data/user/cspeters/napari-dev/.numba_cache` on Cheaha | numba, set by both launchers | both | leave as set |
 

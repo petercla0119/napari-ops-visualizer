@@ -27,17 +27,31 @@ Two log lines are benign xpra noise and can be ignored: `ModuleNotFoundError: No
 
 **Fix.** Wait about 40 seconds and reload. If it does not return: `docker exec napari-viewer pgrep -fc sync_viewer.py` (0 means dead), save `docker logs napari-viewer` somewhere, then `bash run-napari-gcp.sh`.
 
-## The first `Show masks` freezes the browser for tens of seconds
+## The first `Show pheno masks` freezes the browser for tens of seconds
 
 **Cause.** napari's label colormap is numba-compiled on the Qt main thread the first time a `Labels` layer is built. The container's site-packages are read-only, so without a writable `NUMBA_CACHE_DIR` numba cannot persist the compiled artifact and recompiles on every start, blocking the event loop so xpra stops repainting.
 
 **Fix.** Both launchers already set a persistent cache: the GCP launcher mounts `$HOME/napari-cache/numba` at `/cache/numba`, the Cheaha script exports a GPFS directory. If the freeze is back, check the mount is present (`docker inspect napari-viewer | grep numba`) and that the directory is writable. With the cache warm the first mask build is about 1.4 s.
 
-## No segmentation layers appear when `Show masks` is on
+## No segmentation layers appear when `Show pheno masks` is on
 
 **Cause.** brieflow writes the label arrays but not the `labels/zarr.json` group index, so ngio's `list_labels()` returns nothing. The viewer reads the label directories directly in that case, so this should only happen on a store whose `labels/` directory is genuinely absent, or on an older viewer build.
 
 **Fix.** Check the log for `label load failed` or `list_labels failed`. Run `backfill_labels_index.py` in dry-run against the plate to see which fields lack the index, then with `--apply` to write it. See chapter 1.
+
+## The SBS layers look shifted against the phenotype image
+
+**What the viewer does.** When `Show SBS cycles` is ticked it looks up every SBS site whose cells matched this phenotype tile in the merge table (most matches first), builds an affine from both modalities' `positions_placement.parquet` entries, and applies it to that site's image, mask and points layers. The log line `SBS site S registered onto PHE tile T: scale 3.72, shift (…) px` confirms the transform; `SBS site S shown unregistered on PHE tile T` means the placement was missing and the site is drawn untransformed, which looks like a large offset.
+
+**How to tell which case you have.** Hover a nucleus in the SBS image and the matching cell in the phenotype image: a registered site is off by a few phenotype pixels (median 4 to 7 on plate 4 A/1), an unregistered one by hundreds. Check `PLACEMENT_PARQUET` points at the well's placement file and that the log has the `registered` line for the site.
+
+**A residual few-pixel seam** between two SBS sites, or between an SBS site and the tile, is the placement itself (brieflow refines it per tile pair; tracked on the brieflow fork). It is not a viewer transform error.
+
+## `SBS cells [site S]` is empty
+
+**Cause.** brieflow's SBS segmentation can be configured to segment nuclei only, which is the usual choice because DAPI is the one reliable SBS channel. The store then carries a `cells` label group with no objects in it, the viewer still builds the layer because the group exists, and it is blank.
+
+**Fix.** Nothing to fix. Use `SBS nuclei [site S]`; the phenotype masks are the cell-level segmentation.
 
 ## The gene overlay is empty on a field
 
