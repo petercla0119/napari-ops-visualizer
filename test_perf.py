@@ -281,6 +281,7 @@ def test_add_store_real_zarr_is_lazy_with_contrast():
     layer = viewer.layers[0]
     # real read stays lazy: dask array, not an eager numpy of all channels
     assert isinstance(layer.data, da.Array)
-    assert layer.data.ndim == 3                      # (c,y,x)
+    assert layer.data.ndim == 5                      # (c, 1, 1, y, x) since #101: PHE broadcasts over the SBS sliders
+    assert layer.data.shape[1:3] == (1, 1)
     cl = layer.contrast_limits
     assert cl is None or (cl[0] < cl[1])             # a usable window (or auto)
