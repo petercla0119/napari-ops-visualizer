@@ -108,6 +108,8 @@ def test_rebuild_overlay_routes_phe_and_sbs_picks(monkeypatch):
     nav._overlay_indices, nav._overlay_names = [1, ("SBS", 1), ("SBS", 4)], []
     nav._style_lock = sv.ChannelStyleLock()
     nav._show_channels = type("CB", (), {"value": True})()
+    nav._show_sbs_ch = type("CB", (), {"value": True, "visible": False, "changed": _Emitter()})()   # #118 group box
+    nav._sbs_ch_events_off = False
     nav._status = type("S", (), {"value": ""})()
     calls = []
     monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())

@@ -1996,6 +1996,11 @@ class FieldNavigator(Container):
             tooltip="Pick markers to overlay (ctrl/cmd-click for several); turns the overlay on",
         )
         self._show_channels = CheckBox(text="Show channel overlay", value=False)
+        # #118: one box for every SBS_<base> overlay layer (#103); appears only while
+        # such layers exist and follows their eye icons (all shown = ticked).
+        self._show_sbs_ch = CheckBox(text="Show SBS channels", value=True, visible=False,
+                                     tooltip="Show or hide all SBS base layers at once")
+        self._sbs_ch_events_off = False
         # Lock channel style (#62): remember each marker's colormap + contrast
         # limits while ticked and reapply them on every rebuild of that marker's
         # overlay layer. One box for all channels; untick = defaults again.
@@ -2042,6 +2047,7 @@ class FieldNavigator(Container):
         self._outline.changed.connect(self._toggle_outline)
         self._channels.changed.connect(self._on_channel_select)
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
+        self._show_sbs_ch.changed.connect(self._toggle_sbs_channels)
         self._lock.changed.connect(self._toggle_lock)
         self._show_well.changed.connect(self._toggle_well)
         self._show_tiles.changed.connect(self._toggle_tiles)
@@ -2060,7 +2066,7 @@ class FieldNavigator(Container):
                              layout="horizontal", labels=False)
         super().__init__(
             widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_masks, self._outline,
-                     self._channels, self._show_channels, self._lock, self._show_well, self._show_tiles,
+                     self._channels, self._show_channels, self._show_sbs_ch, self._lock, self._show_well, self._show_tiles,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
         )
@@ -2532,6 +2538,7 @@ class FieldNavigator(Container):
                 self._viewer.layers.remove(ly)
         self._overlay_names = []
         if not self._show_channels.value or not self._overlay_indices:
+            self._sync_sbs_channels_box()        # #118: no SBS base layers -> box hidden
             return
         field = self._fields[self._idx]
         phe_idx = [i for i in self._overlay_indices if not isinstance(i, tuple)]
@@ -2546,8 +2553,31 @@ class FieldNavigator(Container):
                 names += _add_sbs_base_overlay(self._viewer, self._sbs, field, _sbs_sites_for(field),
                                                bases, lock=self._style_lock)
         self._overlay_names = names
+        for ly in self._sbs_channel_layers():   # #118: eye-icon changes re-sync the group box
+            with contextlib.suppress(Exception):
+                ly.events.visible.connect(self._sync_sbs_channels_box)
+        self._sync_sbs_channels_box()
         picked = ", ".join(_pick_label(i, self._ch_labels) for i in self._overlay_indices)
         self._status.value = f"Overlay: {picked} [tile {field}]"
+
+    def _sbs_channel_layers(self):
+        return [ly for ly in self._viewer.layers if str(getattr(ly, "name", "")).startswith("SBS_")]
+
+    def _toggle_sbs_channels(self, value):
+        """Show SBS channels (#118): flip every SBS_<base> overlay layer at once."""
+        self._sbs_ch_events_off = True
+        try:
+            for ly in self._sbs_channel_layers():
+                ly.visible = bool(value)
+        finally:
+            self._sbs_ch_events_off = False
+
+    def _sync_sbs_channels_box(self, *_):
+        """Box visible iff SBS_<base> layers exist; ticked iff all of them are shown."""
+        layers = self._sbs_channel_layers()
+        self._show_sbs_ch.visible = bool(layers)
+        if layers and not self._sbs_ch_events_off:
+            self._set_box_quietly(self._show_sbs_ch, self._toggle_sbs_channels, all(ly.visible for ly in layers))
 
     def _attach_cell_identity(self):
         """Attach a hover callback to the PHE cells labels layer that shows SBS identity.
