@@ -71,5 +71,5 @@ def test_gene_tile_layer_and_status_use_tile(monkeypatch):
     hits = pd.DataFrame({"tile": [443, 443], "i_0": [1.0, 2.0], "j_0": [1.0, 2.0]})
     sv._add_tile_gene_layer(v, "fus", hits, "443")
     assert v.layers[-1].name == "gene FUS [tile 443]"
-    assert 'f"Overlay: {picked} [tile {self._fields[self._idx]}]"' in inspect.getsource(sv.FieldNavigator._rebuild_overlay)
+    assert 'f"Overlay: {picked} [tile {field}]"' in inspect.getsource(sv.FieldNavigator._rebuild_overlay)   # #103 moved the field into a local
     assert "PHE [tile 0]" in sv._WARM_STRINGS
