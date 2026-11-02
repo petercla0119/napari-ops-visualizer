@@ -1789,7 +1789,8 @@ def _add_sbs_points(viewer, field, sites, affines, visible: bool = True):
         visible=visible,
         affine=None,
     )
-    _mirror_current_style(layer, track_global_size=True)
+    with contextlib.suppress(Exception):          # tolerant like _add_points: a layer without the style events is still shown
+        _mirror_current_style(layer, track_global_size=True)
 
 
 def _gui_single_shot(fn):
