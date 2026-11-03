@@ -28,6 +28,7 @@ import functools
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from time import perf_counter
 
@@ -73,6 +74,14 @@ def _well_paths(base, plate, row, col, is_gcs):
     b = Path(base)
     return (str(b / "merge" / "images" / plate / row / col / "phenotype_well.zarr"),
             str(b / "merge" / "parquets" / plate / row / col / "positions_placement.parquet"))
+
+def _metadata_path(base, plate, row, col, is_gcs):
+    """brieflow's per-well phenotype acquisition metadata (#53): the ND2 filenames
+    in it carry the channel names in acquisition order."""
+    if is_gcs:
+        return f"{str(base).rstrip('/')}/preprocess/metadata/phenotype/{plate}/{row}/{col}/combined_metadata.parquet"
+    return str(Path(base) / "preprocess" / "metadata" / "phenotype" / plate / row / col / "combined_metadata.parquet")
+
 
 def _aligned_paths(base, plate, is_gcs):
     """(phenotype zarr, sbs zarr) for one aligned plate index — the pair brieflow
@@ -126,6 +135,8 @@ else:
 _WELL_IMG_DEFAULT, _PLACEMENT_DEFAULT = _well_paths(BASE, _PLATE, _MW_ROW, _MW_COL, IS_GCS)
 WELL_IMAGE_ZARR = os.environ.get("WELL_IMAGE_ZARR", _WELL_IMG_DEFAULT)
 PLACEMENT_PARQUET = os.environ.get("PLACEMENT_PARQUET", _PLACEMENT_DEFAULT)
+# #53: phenotype channel names from the acquisition metadata when no explicit list is given.
+PHE_METADATA_PARQUET = os.environ.get("PHE_METADATA_PARQUET", _metadata_path(BASE, _PLATE, _MW_ROW, _MW_COL, IS_GCS))
 # #31: draw time is ~1.7 µs per point per frame on the GPU-less xpra box (pan and
 # zoom alike, colour-independent; bench_well_points.py), so the cap is a linear
 # trade. 150k = ~0.3 s per frame, judged "a little laggy but fine" in the browser
@@ -262,6 +273,64 @@ def _channels_metadata(zarr_root) -> list:
     return cm if isinstance(cm, list) else []
 
 
+# ── channel names from the acquisition metadata (#53) ────────────────────────────
+# Decision 2026-11-02: derive the picker names from brieflow's phenotype
+# `combined_metadata.parquet` — its ND2 filenames read
+# `Well<W>_Channel<name>_<fluor>,<name>_<fluor>,…_Seq0000.nd2`, one per round —
+# instead of a list typed into the launcher. Explicit PHE_CHANNEL_LABELS still wins.
+_FLUOR_TOKENS = {"GFP", "YFP", "RFP", "CY3", "CY5", "CY7", "A594", "AF488", "AF555", "AF594", "AF647", "AF750", "IF", "GWS"}
+
+
+def channel_tokens_from_filename(filename) -> list[str]:
+    """The comma-separated channel tokens between ``Channel`` and ``_Seq``."""
+    m = re.search(r"Channel(.+?)_Seq\d+", os.path.basename(str(filename)))
+    return m.group(1).split(",") if m else []
+
+
+def marker_from_channel_token(token) -> str:
+    """``STMN2_CE_647`` → ``STMN2_CE``: trailing wavelength / fluorophore / stain
+    tokens dropped, a two-letter lowercase species prefix (``msFUS``) dropped."""
+    parts = str(token).split("_")
+    while len(parts) > 1 and (parts[-1].isdigit() or parts[-1].upper() in _FLUOR_TOKENS):
+        parts.pop()
+    name = "_".join(parts)
+    return name[2:] if re.match(r"^[a-z]{2}[A-Z]", name) else name
+
+
+def markers_from_filenames(rows) -> list[str]:
+    """`rows` = (round, filename) pairs, any repeats. One filename per round,
+    rounds ascending, markers concatenated in acquisition order; a marker seen
+    again gets ``_round<r>`` (DAPI in round 2 → ``DAPI_round2``)."""
+    by_round = {}
+    for rnd, fn in rows:
+        key = -1 if rnd is None else int(rnd)
+        by_round.setdefault(key, os.path.basename(str(fn)))
+    out = []
+    for rnd in sorted(by_round):
+        for tok in channel_tokens_from_filename(by_round[rnd]):
+            name = marker_from_channel_token(tok)
+            if name in out and rnd >= 0:
+                name = f"{name}_round{rnd}"
+            out.append(name)
+    return out
+
+
+def channel_names_from_metadata(parquet_path) -> list[str]:
+    """Marker names from brieflow's phenotype `combined_metadata.parquet`; [] when
+    unreadable or without a `filename` column (the old fallbacks then apply)."""
+    try:
+        schema = ds.dataset(str(parquet_path)).schema
+        cols = [c for c in ("filename", "round") if c in schema.names]
+        if "filename" not in cols:
+            return []
+        t = ds.dataset(str(parquet_path)).to_table(columns=cols).to_pandas().drop_duplicates()
+        rows = list(zip(t["round"] if "round" in t else [None] * len(t), t["filename"]))
+        return markers_from_filenames(rows)
+    except Exception as e:
+        print(f"channel names: metadata unreadable ({e}); using the store's labels")
+        return []
+
+
 def _channel_labels(channels_metadata, n) -> list[str]:
     """index -> marker/full_label/name, gaps filled ``c{i}``, length ``n``. PURE.
     Mirrors brieflow's `_marker_labels_by_index` preference order exactly so the
@@ -277,14 +346,15 @@ def _channel_labels(channels_metadata, n) -> list[str]:
     return labels
 
 
-def _channel_display(zarr_root, field_url, n):
-    """(labels, colors) for ``n`` channels. Prefer plate-root ``channels_metadata``
-    markers; fall back to the field's ``ome.omero.channels`` labels+colors (generic
-    ``c0..cN`` on today's stores); else generic ``c{i}``. colors are hex (no '#')
-    or None per channel. Never raises."""
-    if PHE_CHANNEL_LABELS:
-        labels = [PHE_CHANNEL_LABELS[i] if i < len(PHE_CHANNEL_LABELS) else f"c{i}"
-                  for i in range(n)]
+def _channel_display(zarr_root, field_url, n, metadata_parquet=None):
+    """(labels, colors) for ``n`` channels. Order: an explicit PHE_CHANNEL_LABELS
+    list; the acquisition metadata's ND2 channel names (#53); plate-root
+    ``channels_metadata`` markers; the field's ``ome.omero.channels`` labels+colors
+    (generic ``c0..cN`` on today's stores); else generic ``c{i}``. colors are hex
+    (no '#') or None per channel. Never raises."""
+    names = list(PHE_CHANNEL_LABELS) or (channel_names_from_metadata(metadata_parquet) if metadata_parquet else [])
+    if names:
+        labels = [names[i] if i < len(names) else f"c{i}" for i in range(n)]
         return labels, [None] * n
     cm = _channels_metadata(zarr_root)
     if cm:
@@ -2839,7 +2909,7 @@ if __name__ == "__main__":
     except Exception as e:
         print(f"channel count probe failed ({e}); using channels_metadata length")
         n_channels = len(_channels_metadata(PHE_ZARR))
-    ch_labels, ch_colors = _channel_display(PHE_ZARR, field0_url, n_channels)
+    ch_labels, ch_colors = _channel_display(PHE_ZARR, field0_url, n_channels, metadata_parquet=PHE_METADATA_PARQUET)
     print(f"Channels: {ch_labels}")
 
     viewer = napari.Viewer(title="brieflow sync viewer")
