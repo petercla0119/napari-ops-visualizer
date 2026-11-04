@@ -2315,6 +2315,11 @@ class FieldNavigator(Container):
         self._show_matches = CheckBox(text="Show PHE matches", value=True,
                                       tooltip="Show or hide the matched-cell points of this field")
         self._show_sbs = CheckBox(text="Show SBS cycles", value=False)
+        # #150: the SBS mirror of Show PHE matches — drives the `SBS matches [tile N]`
+        # points alone; sits directly under Show SBS cycles; respects the View radio.
+        self._show_sbs_matches = CheckBox(text="Show SBS matches", value=True,
+                                          tooltip="Show or hide the matched-cell points of the SBS sites of this field")
+        self._sbs_matches_events_off = False
         # View (#88): one control for the common cases; drives the two toggles above.
         self._view = RadioButtons(choices=["PHE", "SBS", "Both"], value="PHE", orientation="horizontal",
                                   label="View", tooltip="Show the phenotype image, the SBS cycle stack, or both")
@@ -2394,6 +2399,7 @@ class FieldNavigator(Container):
         self._show_phe.changed.connect(self._toggle_phe)
         self._show_matches.changed.connect(self._toggle_matches)
         self._show_sbs.changed.connect(self._toggle_sbs)
+        self._show_sbs_matches.changed.connect(self._toggle_sbs_matches)
         self._view.changed.connect(self._set_view)
         self._show_masks.changed.connect(self._toggle_masks)
         self._outline.changed.connect(self._toggle_outline)
@@ -2421,7 +2427,7 @@ class FieldNavigator(Container):
                              layout="horizontal", labels=False)
         preset_row = Container(widgets=[self._export, self._import], layout="horizontal", labels=False)
         super().__init__(
-            widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_masks, self._outline,
+            widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_sbs_matches, self._show_masks, self._outline,
                      self._channels, self._show_channels, self._show_sbs_ch, self._show_phe_ch, self._lock, self._preset, preset_row, self._show_well, self._show_tiles,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
@@ -2539,6 +2545,8 @@ class FieldNavigator(Container):
                 ly.visible = True
                 hidden.discard(name)
         self._view_hidden = hidden
+        if shown["SBS"]:
+            self._sync_sbs_matches()                 # #150: the box decides for SBS matches
         matches = _layer_name("PHE", self._fields[self._idx], "matches")
         for ly in viewer.layers:
             if getattr(ly, "name", "") == matches:
@@ -2584,6 +2592,40 @@ class FieldNavigator(Container):
             if getattr(ly, "name", "") == name:
                 ly.visible = bool(value)
 
+    # ── Show SBS matches (#150) ──────────────────────────────────────────────────
+    def _sbs_matches_layer(self):
+        name = _layer_name("SBS", self._fields[self._idx], "matches", tag_kind="PHE")
+        return next((ly for ly in self._viewer.layers if getattr(ly, "name", "") == name), None)
+
+    def _toggle_sbs_matches(self, value):
+        """Show SBS matches (#150): flip the field's `SBS matches [tile N]` layer alone.
+        Under View = PHE the layer stays hidden; the box is remembered and applied
+        when the SBS side comes back (`_apply_view`)."""
+        if getattr(getattr(self, "_view", None), "value", "Both") == "PHE":
+            return
+        ly = self._sbs_matches_layer()
+        if ly is not None:
+            ly.visible = bool(value)
+
+    def _sync_sbs_matches(self, *_):
+        """Apply the box to the layer (after a lazy build or a View change back to
+        the SBS side) and hook the eye icon once so the box follows it."""
+        box = getattr(self, "_show_sbs_matches", None)
+        ly = self._sbs_matches_layer()
+        if box is None or ly is None or getattr(getattr(self, "_view", None), "value", "Both") == "PHE":
+            return
+        ly.visible = bool(box.value)
+        if not getattr(ly, "_sbs_matches_hooked", False):
+            with contextlib.suppress(Exception):
+                ly.events.visible.connect(self._sync_sbs_matches_box)
+                ly._sbs_matches_hooked = True
+
+    def _sync_sbs_matches_box(self, *_):
+        """Eye icon → box, without firing the handler."""
+        ly = self._sbs_matches_layer()
+        if ly is not None and not self._sbs_matches_events_off:
+            self._set_box_quietly(self._show_sbs_matches, self._toggle_sbs_matches, bool(ly.visible))
+
     @staticmethod
     def _set_box_quietly(box, handler, value):
         """Set a checkbox without firing its handler (a load rebuilds the layers
@@ -2622,6 +2664,8 @@ class FieldNavigator(Container):
             for ly in self._viewer.layers:
                 if ly.name.startswith("SBS "):
                     ly.visible = value
+        if value:
+            self._sync_sbs_matches()             # #150: the Show SBS matches box decides for the points
         with contextlib.suppress(Exception):
             self._sync_view_radio()
 
