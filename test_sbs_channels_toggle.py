@@ -34,6 +34,9 @@ def _nav(names):
     nav._overlay_names = [n for n in names if n.startswith("SBS_") or n in ("DAPI [tile 443]",)]
     nav._show_sbs_ch = _Box()
     nav._sbs_ch_events_off = False
+    nav._show_phe_ch, nav._phe_ch_events_off = _Box(), False                 # #138
+    nav._view = type("R", (), {"value": "Both"})()                             # #147
+    nav._show_matches = type("CB", (), {"value": True, "changed": _Em()})()
     return nav
 
 

@@ -2340,6 +2340,12 @@ class FieldNavigator(Container):
         self._show_sbs_ch = CheckBox(text="Show SBS channels", value=True, visible=False,
                                      tooltip="Show or hide all SBS base layers at once")
         self._sbs_ch_events_off = False
+        # #138: the PHE twin — one box for every picked PHE channel overlay layer; appears
+        # only while such layers exist and follows their eye icons. Show PHE itself now
+        # drives the base `PHE [tile N]` layer only.
+        self._show_phe_ch = CheckBox(text="Show PHE channels", value=True, visible=False,
+                                     tooltip="Show or hide all picked PHE channel layers at once")
+        self._phe_ch_events_off = False
         # Lock channel style (#62): remember each marker's colormap + contrast
         # limits while ticked and reapply them on every rebuild of that marker's
         # overlay layer. One box for all channels; untick = defaults again.
@@ -2394,6 +2400,7 @@ class FieldNavigator(Container):
         self._channels.changed.connect(self._on_channel_select)
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
         self._show_sbs_ch.changed.connect(self._toggle_sbs_channels)
+        self._show_phe_ch.changed.connect(self._toggle_phe_channels)
         self._lock.changed.connect(self._toggle_lock)
         self._export.clicked.connect(self._export_style)
         self._import.clicked.connect(self._import_style)
@@ -2415,7 +2422,7 @@ class FieldNavigator(Container):
         preset_row = Container(widgets=[self._export, self._import], layout="horizontal", labels=False)
         super().__init__(
             widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_masks, self._outline,
-                     self._channels, self._show_channels, self._show_sbs_ch, self._lock, self._preset, preset_row, self._show_well, self._show_tiles,
+                     self._channels, self._show_channels, self._show_sbs_ch, self._show_phe_ch, self._lock, self._preset, preset_row, self._show_well, self._show_tiles,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
         )
@@ -2492,6 +2499,52 @@ class FieldNavigator(Container):
             self._show_phe.value = want_phe
         if bool(self._show_sbs.value) != want_sbs:
             self._show_sbs.value = want_sbs
+        self._apply_view()                       # #147: the rest of each side, not just the two images
+
+    # ── View scope (#147) ─────────────────────────────────────────────────────────
+    def _phe_channel_names(self):
+        """#138: the picked PHE channel overlay layers (`SBS_<base>` overlays are not PHE)."""
+        return {n for n in self._overlay_names if not str(n).startswith("SBS_")}
+
+    def _side_of(self, name):
+        """'SBS' for every SBS layer of the field (stack, `SBS_<base>`, matches, masks),
+        'PHE' for every PHE one (base, channel overlays, matches, masks), else None."""
+        n = str(name)
+        if n.startswith("SBS"):
+            return "SBS"
+        if n.startswith("PHE ") or n in self._phe_channel_names():
+            return "PHE"
+        return None
+
+    def _apply_view(self):
+        """#147: View = PHE hides every SBS layer and View = SBS every PHE layer, images,
+        channels, matches and masks alike; the side coming back gets exactly the layers
+        View hid (a mask built hidden stays hidden). Called after the radio and after
+        any build, so new layers honor the current View. Boxes follow without firing."""
+        viewer = getattr(self, "_viewer", None)
+        view = getattr(getattr(self, "_view", None), "value", "Both")
+        if viewer is None or view not in ("PHE", "SBS", "Both"):
+            return
+        shown = {"PHE": view in ("PHE", "Both"), "SBS": view in ("SBS", "Both")}
+        hidden = getattr(self, "_view_hidden", set())
+        for ly in viewer.layers:
+            name = getattr(ly, "name", "")
+            side = self._side_of(name)
+            if side is None:
+                continue
+            if not shown[side] and ly.visible:
+                ly.visible = False
+                hidden.add(name)
+            elif shown[side] and name in hidden:
+                ly.visible = True
+                hidden.discard(name)
+        self._view_hidden = hidden
+        matches = _layer_name("PHE", self._fields[self._idx], "matches")
+        for ly in viewer.layers:
+            if getattr(ly, "name", "") == matches:
+                self._set_box_quietly(self._show_matches, self._toggle_matches, bool(ly.visible))
+        self._sync_sbs_channels_box()
+        self._sync_phe_channels_box()
 
     def _sync_view_radio(self):
         """Keep the radio honest when a toggle is clicked directly."""
@@ -2506,13 +2559,12 @@ class FieldNavigator(Container):
             self._view_events_off = False
 
     def _phe_image_names(self):
-        """Names of the PHE image layers the Show PHE box drives: in Whole-well
-        mode the mosaic (#121), else the field's single-slider layer plus the
-        channel-overlay layers. Points, masks and SBS are not included."""
+        """The layer the Show PHE box drives: the well mosaic in Whole-well mode
+        (#121), else the field's base `PHE [tile N]` layer. The picked PHE channel
+        overlays have their own box since #138 (`Show PHE channels`)."""
         if getattr(self._show_well, "value", False):
             return {"PHE well"}
-        return {_layer_name("PHE", self._fields[self._idx]),
-                *(n for n in self._overlay_names if not n.startswith("SBS_"))}   # #103: SBS base overlays are not PHE
+        return {_layer_name("PHE", self._fields[self._idx])}
 
     def _toggle_phe(self, value):
         """Show PHE (#69): flip visibility of the PHE image layers only."""
@@ -2590,6 +2642,8 @@ class FieldNavigator(Container):
                     if tag != "SBS":
                         _add_labels(self._viewer, container, self._fields[self._idx], tag, visible=True)
             self._attach_cell_identity()
+            with contextlib.suppress(Exception):
+                self._apply_view()                # #147: built while View = SBS -> hidden
         else:
             for ly in label_layers:
                 if not ly.name.startswith("PHE "):
@@ -2968,6 +3022,7 @@ class FieldNavigator(Container):
         self._overlay_names = []
         if not self._show_channels.value or not self._overlay_indices:
             self._sync_sbs_channels_box()        # #118: no SBS base layers -> box hidden
+            self._sync_phe_channels_box()        # #138: same for the PHE channels box
             return
         field = self._fields[self._idx]
         phe_idx = [i for i in self._overlay_indices if not isinstance(i, tuple)]
@@ -2986,7 +3041,10 @@ class FieldNavigator(Container):
         for ly in self._sbs_channel_layers():   # #118: eye-icon changes re-sync the group box
             with contextlib.suppress(Exception):
                 ly.events.visible.connect(self._sync_sbs_channels_box)
-        self._sync_sbs_channels_box()
+        for ly in self._phe_channel_layers():   # #138: same for the PHE channels box
+            with contextlib.suppress(Exception):
+                ly.events.visible.connect(self._sync_phe_channels_box)
+        self._apply_view()                      # #147: new layers honor the View; syncs both boxes
         picked = ", ".join(_pick_label(i, self._ch_labels) for i in self._overlay_indices)
         # #143: an SBS pick that built nothing says why, instead of reporting the pick as shown
         problem = ""
@@ -3006,6 +3064,26 @@ class FieldNavigator(Container):
                 ly.visible = bool(value)
         finally:
             self._sbs_ch_events_off = False
+
+    def _phe_channel_layers(self):
+        names = self._phe_channel_names()
+        return [ly for ly in self._viewer.layers if getattr(ly, "name", "") in names]
+
+    def _toggle_phe_channels(self, value):
+        """Show PHE channels (#138): flip every picked PHE channel overlay layer at once."""
+        self._phe_ch_events_off = True
+        try:
+            for ly in self._phe_channel_layers():
+                ly.visible = bool(value)
+        finally:
+            self._phe_ch_events_off = False
+
+    def _sync_phe_channels_box(self, *_):
+        """Box visible iff PHE channel overlay layers exist; ticked iff all of them are shown."""
+        layers = self._phe_channel_layers()
+        self._show_phe_ch.visible = bool(layers)
+        if layers and not self._phe_ch_events_off:
+            self._set_box_quietly(self._show_phe_ch, self._toggle_phe_channels, all(ly.visible for ly in layers))
 
     def _sync_sbs_channels_box(self, *_):
         """Box visible iff SBS_<base> layers exist; ticked iff all of them are shown."""
