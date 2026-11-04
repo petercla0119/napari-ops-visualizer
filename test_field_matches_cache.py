@@ -101,7 +101,8 @@ def test_sbs_always_pushes_down(tmp_path, monkeypatch):
     p = _parquet(tmp_path); sv._well_table.cache_clear(); sv._well_table(str(p))
     scans = _count_scans(monkeypatch)
     coords, feats = sv.load_field_matches(p, 1, "SBS")
-    assert len(scans) == 1 and coords.tolist() == [[0.1, 0.4], [0.2, 0.5]] and feats["cell_barcode_1"] == ["x", "y"]
+    assert len(scans) == 1 and coords.tolist() == [[0.1, 0.4], [0.2, 0.5]]
+    assert feats["cell_barcode_0"] == ["a", "b"] and feats["gene"] == ["TP53", "unmapped"]   # #145: primary call, not _1
 
 
 # ── #100: end-to-end field load ceiling (fixture zarr, fake viewer, no Qt) ─────

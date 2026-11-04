@@ -1021,11 +1021,15 @@ def _add_sbs_base_overlay(viewer, sbs_well, field, sites, bases, lock=None) -> l
 # _load_field → _load_modality → _add_points — same effect, far smaller diff.
 _POINT_SIZE = 12
 
-# Suffix convention is verified-inverted: _0 = PHENOTYPE, _1 = SBS.
+# Coordinates: _0 = PHENOTYPE (tile, i_0, j_0), _1 = SBS (site, i_1, j_1).
+# Identity: brieflow's call_cells writes cell_barcode_0 / gene_symbol_0 as the
+# cell's PRIMARY barcode call and cell_barcode_1 / gene_symbol_1 as the SECONDARY
+# (top-N per cell), so the _1 identity columns are not "the SBS side" — they are
+# None on 62 % of plate 4 A/1 rows (#145). Both modalities show the primary call.
 # (field_col, i_col, j_col, barcode_col, gene_col). `mapped_single_gene` is a
-# bool flag, NOT the gene name — colour by gene_symbol_{0,1} instead.
+# bool flag, NOT the gene name — color by gene_symbol_0 instead.
 _MODALITY = {
-    "SBS": ("site", "i_1", "j_1", "cell_barcode_1", "gene_symbol_1"),
+    "SBS": ("site", "i_1", "j_1", "cell_barcode_0", "gene_symbol_0"),
     "PHE": ("tile", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0"),
 }
 
@@ -1203,7 +1207,7 @@ def load_phe_sbs_matches(parquet_path, field_id):
     try:
         tbl = ds.dataset(str(parquet_path)).to_table(
             filter=(ds.field(field_col) == fid),
-            columns=["i_0", "j_0", "cell_barcode_1", "gene_symbol_1", "distance"],
+            columns=["i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"],   # primary call (#145)
         )
     except Exception as e:
         print(f"phe_sbs_matches: cannot read {parquet_path}: {e}")
@@ -1214,8 +1218,8 @@ def load_phe_sbs_matches(parquet_path, field_id):
         return empty
 
     coords = np.column_stack([df["i_0"].to_numpy(), df["j_0"].to_numpy()]).astype(float)
-    gene = df["gene_symbol_1"].fillna("").astype(str).replace("", "unmapped")
-    bc = df["cell_barcode_1"].fillna("").astype(str).replace("", "unmapped")
+    gene = df["gene_symbol_0"].fillna("").astype(str).replace("", "unmapped")
+    bc = df["cell_barcode_0"].fillna("").astype(str).replace("", "unmapped")
     identities = [
         {"barcode": bc.iloc[k], "gene": gene.iloc[k], "distance": float(df["distance"].iloc[k])}
         for k in range(len(df))

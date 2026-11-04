@@ -37,7 +37,7 @@ def _full_df():
 
     site 5 has two rows, site 6 one; tile 0 has two rows, tile 1 one.
     Row 0 uses an asymmetric point (i=10, j=99) to catch coord swaps.
-    Row 1's gene is None (unmapped).
+    Row 1's primary gene is None (unmapped); the _1 columns hold a secondary call that must be ignored (#145).
     """
     return pd.DataFrame(
         {
@@ -47,10 +47,10 @@ def _full_df():
             "j_1": [99.0, 88.0, 77.0],
             "i_0": [1.0, 2.0, 3.0],
             "j_0": [4.0, 5.0, 6.0],
-            "cell_barcode_1": ["b1", "b2", "b3"],
-            "cell_barcode_0": ["a1", "a2", "a3"],
-            "gene_symbol_1": ["GENEA", None, "GENEB"],
+            "cell_barcode_0": ["a1", "a2", "a3"],          # primary call = what every surface shows (#145)
             "gene_symbol_0": ["GENEA", None, "GENEB"],
+            "cell_barcode_1": ["b1", "b2", "b3"],          # secondary call: must never surface
+            "gene_symbol_1": ["WRONGA", "WRONGB", "WRONGC"],
             "distance": [0.1, 0.2, 0.3],
         }
     )
@@ -67,7 +67,7 @@ def test_sbs_selects_site_rows(merge_parquet):
     assert coords.shape == (2, 2)
     # site 5 rows only, in (i_1, j_1) order
     assert coords.tolist() == [[10.0, 99.0], [20.0, 88.0]]
-    assert feats["cell_barcode_1"] == ["b1", "b2"]
+    assert feats["cell_barcode_0"] == ["a1", "a2"]   # #145: primary call, for SBS too
     assert feats["distance"] == [0.1, 0.2]
     assert feats["gene"] == ["GENEA", "unmapped"]
 
@@ -92,13 +92,13 @@ def test_coord_order_not_swapped(merge_parquet):
 def test_absent_field_returns_empty(merge_parquet):
     coords, feats = sv.load_field_matches(merge_parquet, "999", "SBS")
     assert coords.shape == (0, 2)
-    assert feats == {"cell_barcode_1": [], "gene": [], "distance": []}
+    assert feats == {"cell_barcode_0": [], "gene": [], "distance": []}
 
 
 def test_missing_file_returns_empty_no_raise(tmp_path):
     coords, feats = sv.load_field_matches(tmp_path / "nope.parquet", "5", "SBS")
     assert coords.shape == (0, 2)
-    assert feats["cell_barcode_1"] == []
+    assert feats["cell_barcode_0"] == []
 
 
 def test_nan_gene_becomes_unmapped(merge_parquet):
@@ -111,7 +111,7 @@ def test_nan_gene_becomes_unmapped(merge_parquet):
 
 def test_empty_string_gene_becomes_unmapped(tmp_path):
     df = _full_df()
-    df.loc[0, "gene_symbol_1"] = ""  # empty string, not NaN
+    df.loc[0, "gene_symbol_0"] = ""  # empty string, not NaN
     p = _write_merge(tmp_path / "m.parquet", df)
     _, feats = sv.load_field_matches(p, "5", "SBS")
     assert feats["gene"][0] == "unmapped"
@@ -120,7 +120,7 @@ def test_empty_string_gene_becomes_unmapped(tmp_path):
 def test_non_numeric_field_returns_empty(merge_parquet):
     coords, feats = sv.load_field_matches(merge_parquet, "abc", "SBS")
     assert coords.shape == (0, 2)
-    assert feats["cell_barcode_1"] == []
+    assert feats["cell_barcode_0"] == []
 
 
 def test_none_field_returns_empty(merge_parquet):
@@ -135,15 +135,15 @@ def test_projected_parquet_only_needed_columns(tmp_path):
             "site": [5, 6],
             "i_1": [10.0, 30.0],
             "j_1": [99.0, 77.0],
-            "cell_barcode_1": ["b1", "b3"],
-            "gene_symbol_1": ["GENEA", "GENEB"],
+            "cell_barcode_0": ["a1", "a3"],      # #145: the primary call is what SBS needs
+            "gene_symbol_0": ["GENEA", "GENEB"],
             "distance": [0.1, 0.3],
         }
     )
     p = _write_merge(tmp_path / "slim.parquet", df)
     coords, feats = sv.load_field_matches(p, "5", "SBS")
     assert coords.tolist() == [[10.0, 99.0]]
-    assert feats["cell_barcode_1"] == ["b1"]
+    assert feats["cell_barcode_0"] == ["a1"]
 
 
 def test_bad_modality_raises(merge_parquet):
@@ -288,10 +288,10 @@ def _merge_for_fields(tmp_path):
             "j_1": [11.0, 21.0, 31.0],
             "i_0": [40.0, 50.0, 60.0],
             "j_0": [41.0, 51.0, 61.0],
-            "cell_barcode_1": ["b1", "b2", "b3"],
-            "cell_barcode_0": ["a1", "a2", "a3"],
-            "gene_symbol_1": ["GENEA", None, "GENEB"],
+            "cell_barcode_0": ["a1", "a2", "a3"],          # primary call = what every surface shows (#145)
             "gene_symbol_0": ["GENEA", None, "GENEB"],
+            "cell_barcode_1": ["b1", "b2", "b3"],          # secondary call: must never surface
+            "gene_symbol_1": ["WRONGA", "WRONGB", "WRONGC"],
             "distance": [0.1, 0.2, 0.3],
         }
     )

@@ -41,7 +41,8 @@ def _phe_sbs_df():
 
     tile 2 has two rows; tile 9 has one.
     Row 0 uses asymmetric (i_0=10, j_0=99) to catch coord-axis swaps.
-    Row 1 has NaN gene_symbol_1 and NaN cell_barcode_1.
+    Row 1 has NaN gene_symbol_0 and NaN cell_barcode_0 (the primary call is absent).
+    The _1 columns are brieflow's SECONDARY barcode call (#145), never the identity.
     Extra columns verify projection: they exist but must not break the read.
     """
     return pd.DataFrame(
@@ -52,10 +53,10 @@ def _phe_sbs_df():
             "j_0": [99.0, 88.0, 77.0],
             "i_1": [11.0, 21.0, 31.0],   # extra — not projected
             "j_1": [12.0, 22.0, 32.0],   # extra — not projected
-            "cell_barcode_1": ["sbs_bc1", None, "sbs_bc3"],
-            "gene_symbol_1": ["GENE_A", None, "GENE_B"],
-            "cell_barcode_0": ["phe_a1", "phe_a2", "phe_a3"],  # extra
-            "gene_symbol_0": ["GENE_A", "GENE_B", "GENE_C"],   # extra
+            "cell_barcode_0": ["sbs_bc1", None, "sbs_bc3"],   # primary call = the identity
+            "gene_symbol_0": ["GENE_A", None, "GENE_B"],
+            "cell_barcode_1": ["second_1", "second_2", "second_3"],   # secondary call (#145): must be ignored
+            "gene_symbol_1": ["WRONG_A", "WRONG_B", "WRONG_C"],
             "distance": [0.5, 1.5, 2.5],
         }
     )
@@ -85,7 +86,7 @@ def test_phe_sbs_clear_coord_order_not_swapped(phe_sbs_parquet):
 
 
 def test_phe_sbs_clear_identities_carry_sbs_fields(phe_sbs_parquet):
-    """Identities must pull from *_1 columns: barcode, gene, distance."""
+    """Identities carry the primary call (*_0 barcode / gene) and the distance (#145)."""
     _, identities = sv.load_phe_sbs_matches(phe_sbs_parquet, "9")
     assert len(identities) == 1
     assert identities[0]["barcode"] == "sbs_bc3"
@@ -105,7 +106,7 @@ def test_phe_sbs_clear_identity_keys_present(phe_sbs_parquet):
 # ════════════════════════════════════════════════════════════════════════════
 
 def test_phe_sbs_nan_gene_becomes_unmapped(phe_sbs_parquet):
-    """Row with NaN gene_symbol_1 → gene == "unmapped" in identity dict."""
+    """Row with NaN gene_symbol_0 → gene == "unmapped" in identity dict."""
     _, identities = sv.load_phe_sbs_matches(phe_sbs_parquet, "2")
     # row 1 of tile 2 has NaN gene
     assert identities[1]["gene"] == "unmapped"
@@ -113,24 +114,24 @@ def test_phe_sbs_nan_gene_becomes_unmapped(phe_sbs_parquet):
 
 
 def test_phe_sbs_nan_barcode_becomes_unmapped(phe_sbs_parquet):
-    """Row with NaN cell_barcode_1 → barcode == "unmapped"."""
+    """Row with NaN cell_barcode_0 → barcode == "unmapped"."""
     _, identities = sv.load_phe_sbs_matches(phe_sbs_parquet, "2")
     assert identities[1]["barcode"] == "unmapped"
 
 
 def test_phe_sbs_empty_string_gene_becomes_unmapped(tmp_path):
-    """Empty-string gene_symbol_1 is also coerced to "unmapped"."""
+    """Empty-string gene_symbol_0 is also coerced to "unmapped"."""
     df = _phe_sbs_df()
-    df.loc[0, "gene_symbol_1"] = ""   # not NaN, empty string
+    df.loc[0, "gene_symbol_0"] = ""   # not NaN, empty string
     p = _write_parquet(tmp_path / "m.parquet", df)
     _, identities = sv.load_phe_sbs_matches(p, "2")
     assert identities[0]["gene"] == "unmapped"
 
 
 def test_phe_sbs_empty_string_barcode_becomes_unmapped(tmp_path):
-    """Empty-string cell_barcode_1 is also coerced to "unmapped"."""
+    """Empty-string cell_barcode_0 is also coerced to "unmapped"."""
     df = _phe_sbs_df()
-    df.loc[0, "cell_barcode_1"] = ""
+    df.loc[0, "cell_barcode_0"] = ""
     p = _write_parquet(tmp_path / "m.parquet", df)
     _, identities = sv.load_phe_sbs_matches(p, "2")
     assert identities[0]["barcode"] == "unmapped"
@@ -169,8 +170,8 @@ def test_phe_sbs_slim_parquet_only_needed_columns(tmp_path):
             "tile": [2, 9],
             "i_0": [10.0, 30.0],
             "j_0": [99.0, 77.0],
-            "cell_barcode_1": ["bc_x", "bc_y"],
-            "gene_symbol_1": ["GX", "GY"],
+            "cell_barcode_0": ["bc_x", "bc_y"],
+            "gene_symbol_0": ["GX", "GY"],
             "distance": [0.1, 0.2],
         }
     )
@@ -399,3 +400,18 @@ def test_build_map_end_to_end_real_labels(tmp_path):
     status = sv.cell_identity_status(m, lbl_ids[0])
     assert f"cell {lbl_ids[0]}:" in status
     assert "no SBS match" not in status
+
+
+# ── #145: the identity is the PRIMARY call (_0); _1 is brieflow's secondary barcode ──
+def test_identity_uses_the_primary_call_not_the_secondary(phe_sbs_parquet):
+    # production: gene_symbol_1 is None on 62 % of merge_final rows; the mask hover said "unmapped" for them
+    _, identities = sv.load_phe_sbs_matches(phe_sbs_parquet, 2)
+    assert [d["gene"] for d in identities] == ["GENE_A", "unmapped"]
+    assert [d["barcode"] for d in identities] == ["sbs_bc1", "unmapped"]
+    assert not any(d["gene"].startswith("WRONG") or d["barcode"].startswith("second") for d in identities)
+
+
+def test_modality_identity_columns_are_primary_for_both_sides():
+    assert sv._MODALITY["PHE"][3:] == ("cell_barcode_0", "gene_symbol_0")
+    assert sv._MODALITY["SBS"][3:] == ("cell_barcode_0", "gene_symbol_0")   # coordinates stay i_1/j_1
+    assert sv._MODALITY["SBS"][:3] == ("site", "i_1", "j_1")
