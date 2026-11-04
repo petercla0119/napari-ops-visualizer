@@ -697,20 +697,26 @@ def _hex_to_colormap(hexstr, name):
         return None
 
 
+try:   # the colormaps napari ships, frozen before any ramp of ours is registered (#116)
+    from napari.utils.colormaps import AVAILABLE_COLORMAPS as _AC
+    _BUILTIN_COLORMAPS = frozenset(_AC)
+except Exception:
+    _BUILTIN_COLORMAPS = frozenset()
+
+
 def _colormap_to_json(cmap) -> dict:
-    """A napari colormap as `{"name": …}` (+ `"colors"` for one napari does not
-    ship, e.g. the metadata/omero ramps from `_hex_to_colormap`) — #116."""
+    """A napari colormap as `{"name": …}` for one napari ships, else name +
+    `"colors"` so it rebuilds in a fresh session — #116. Checked against the
+    *shipped* set, not AVAILABLE_COLORMAPS: napari registers a custom ramp
+    (the metadata/omero ones from `_hex_to_colormap`) under its name as soon
+    as it is set on a layer, which made them look built-in in-process."""
     if isinstance(cmap, str) or cmap is None:
         return {"name": cmap or "gray"}
     name = getattr(cmap, "name", None) or "custom"
-    try:
-        from napari.utils.colormaps import AVAILABLE_COLORMAPS
-        if name in AVAILABLE_COLORMAPS:
-            return {"name": name}
-    except Exception:
-        pass
     colors = getattr(cmap, "colors", None)
-    return {"name": name, "colors": [[float(v) for v in c] for c in colors]} if colors is not None else {"name": name}
+    if name in _BUILTIN_COLORMAPS or colors is None:
+        return {"name": name}
+    return {"name": name, "colors": [[float(v) for v in c] for c in colors]}
 
 
 def _colormap_from_json(d):

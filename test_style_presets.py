@@ -108,6 +108,18 @@ def test_custom_colormap_round_trips_through_json():
     assert back.style_for("MAP2")[0] == "magma"
 
 
+def test_registered_custom_ramp_still_exports_its_colors():
+    # napari registers a custom Colormap under its name when it is set on a layer, so an
+    # in-process "is it available?" test said yes and the export dropped the colors
+    from napari.utils.colormaps import AVAILABLE_COLORMAPS, ensure_colormap
+    cmap = sv._hex_to_colormap("3366ff", "FUS_test")
+    ensure_colormap(cmap)                                      # what Image.colormap = cmap does
+    assert "FUS_test" in AVAILABLE_COLORMAPS
+    j = sv._colormap_to_json(cmap)
+    assert j["name"] == "FUS_test" and len(j["colors"]) == 2
+    assert sv._colormap_to_json(ensure_colormap("magma")) == {"name": "magma"}   # shipped ones stay by name
+
+
 # ── load (import) ───────────────────────────────────────────────────────────────
 def _preset():
     return {"version": 1, "channels": {
