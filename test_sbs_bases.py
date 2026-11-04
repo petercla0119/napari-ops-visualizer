@@ -113,7 +113,7 @@ def test_rebuild_overlay_routes_phe_and_sbs_picks(monkeypatch):
     nav._status = type("S", (), {"value": ""})()
     calls = []
     monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
-    monkeypatch.setattr(sv, "_sbs_sites_for", lambda f: ["150", "151"])
+    monkeypatch.setattr(sv, "_sbs_sites_matched", lambda f: ["150", "151"])   # #143: matched sites only
     monkeypatch.setattr(sv, "_add_channel_overlay", lambda v, w, f, idx, labels, colors, lock=None: (calls.append(("PHE", idx)), ["DAPI [tile 419]"])[1])
     monkeypatch.setattr(sv, "_add_sbs_base_overlay", lambda v, w, f, sites, bases, lock=None: (calls.append(("SBS", sites, bases)), ["SBS_G [site 150]", "SBS_C [site 150]"])[1])
     nav._rebuild_overlay()
@@ -146,3 +146,62 @@ def test_sbs_base_overlay_clips_later_sites_to_new_ground(monkeypatch):
     first, second = (np.asarray(ly.data) for ly in v.layers)
     assert (first == np.asarray(L0[0, :, 1:2])).all()                       # primary untouched
     assert (second[..., :2] == 0).all() and (second[..., 2:] == np.asarray(L0[0, :, 1:2])[..., 2:]).all()
+
+
+# ── #143: an SBS pick that builds nothing must say why, and never fall back to the PHE index ──
+def _nav_for_143(monkeypatch, sites, built):
+    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
+    nav._viewer = type("V", (), {"layers": []})()
+    nav._phe, nav._sbs, nav._fields, nav._idx = object(), object(), ["26"], 0
+    nav._ch_labels, nav._ch_colors = ["MAP2", "DAPI"], [None, None]
+    nav._overlay_indices, nav._overlay_names = [("SBS", 1)], []
+    nav._style_lock = sv.ChannelStyleLock()
+    nav._show_channels = type("CB", (), {"value": True})()
+    nav._show_sbs_ch = type("CB", (), {"value": True, "visible": False, "changed": _Emitter()})()
+    nav._sbs_ch_events_off = False
+    nav._status = type("S", (), {"value": ""})()
+    calls = []
+    monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
+    monkeypatch.setattr(sv, "_sbs_sites_matched", lambda f: sites)
+    monkeypatch.setattr(sv, "_add_sbs_base_overlay", lambda v, w, f, st, bases, lock=None: (calls.append(st), list(built))[1])
+    return nav, calls
+
+
+def test_unmatched_tile_builds_no_sbs_layer_and_the_status_says_so(monkeypatch):
+    # 2026-11-04: tile 26 (0 PHE matches) — the picker built nothing but said "Overlay: SBS_G [tile 26]"
+    nav, calls = _nav_for_143(monkeypatch, sites=[], built=[])
+    nav._rebuild_overlay()
+    assert nav._overlay_names == []
+    assert "no matched SBS site" in nav._status.value and "tile 26" in nav._status.value
+    assert not nav._status.value.startswith("Overlay:")
+    assert calls in ([], [[]])                                  # no PHE-index fallback site was ever requested
+
+
+def test_unreadable_matched_site_is_named_in_the_status(monkeypatch):
+    nav, _ = _nav_for_143(monkeypatch, sites=["26"], built=[])
+    nav._rebuild_overlay()
+    assert "site 26" in nav._status.value and "could not be opened" in nav._status.value
+
+
+def test_rebuild_overlay_does_not_use_the_phe_index_fallback():
+    src = inspect.getsource(sv.FieldNavigator._rebuild_overlay)
+    assert "_sbs_sites_for(" not in src and "_sbs_sites_matched(" in src
+
+
+def test_sbs_sites_matched_is_the_merge_table_only(monkeypatch):
+    monkeypatch.setattr(sv, "matched_sbs_sites", lambda p, f: [150, 151])
+    assert sv._sbs_sites_matched("419") == ["150", "151"]
+    monkeypatch.setattr(sv, "matched_sbs_sites", lambda p, f: [])
+    assert sv._sbs_sites_matched("26") == []                     # [] — not ["26"]
+
+
+def test_base_overlay_skips_a_site_that_fails_to_open_and_builds_the_rest(monkeypatch):
+    class _BadWell(_Well):
+        def get_image(self, field):
+            if field == "26":
+                raise ValueError("Failed to decode NGIO NgioImageMeta metadata")
+            return super().get_image(field)
+    monkeypatch.setattr(sv, "sbs_registration", lambda f, s: None)
+    v = _Viewer()
+    names = sv._add_sbs_base_overlay(v, _BadWell(), "26", ["26", "135"], [1])
+    assert names == ["SBS_G [site 135]"] and [ly.name for ly in v.layers] == names

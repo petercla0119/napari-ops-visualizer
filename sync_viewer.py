@@ -697,6 +697,53 @@ def _hex_to_colormap(hexstr, name):
         return None
 
 
+try:   # the colormaps napari ships, frozen before any ramp of ours is registered (#116)
+    from napari.utils.colormaps import AVAILABLE_COLORMAPS as _AC
+    _BUILTIN_COLORMAPS = frozenset(_AC)
+except Exception:
+    _BUILTIN_COLORMAPS = frozenset()
+
+
+def _colormap_to_json(cmap) -> dict:
+    """A napari colormap as `{"name": …}` for one napari ships, else name +
+    `"colors"` so it rebuilds in a fresh session — #116. Checked against the
+    *shipped* set, not AVAILABLE_COLORMAPS: napari registers a custom ramp
+    (the metadata/omero ones from `_hex_to_colormap`) under its name as soon
+    as it is set on a layer, which made them look built-in in-process."""
+    if isinstance(cmap, str) or cmap is None:
+        return {"name": cmap or "gray"}
+    name = getattr(cmap, "name", None) or "custom"
+    colors = getattr(cmap, "colors", None)
+    if name in _BUILTIN_COLORMAPS or colors is None:
+        return {"name": name}
+    return {"name": name, "colors": [[float(v) for v in c] for c in colors]}
+
+
+def _colormap_from_json(d):
+    """Inverse of `_colormap_to_json`: a name napari knows, else a Colormap rebuilt
+    from the stored colors (#117)."""
+    d = d or {}
+    name, colors = d.get("name") or "gray", d.get("colors")
+    if not colors:
+        return name
+    try:
+        from napari.utils.colormaps import AVAILABLE_COLORMAPS, Colormap
+        return name if name in AVAILABLE_COLORMAPS else Colormap(colors, name=name)
+    except Exception:
+        return name
+
+
+# #116/#117: where named presets live. The launcher mounts a VM directory here so
+# files survive a relaunch and can be copied off for sharing.
+STYLE_PRESET_DIR = Path(os.environ.get("NAPARI_STYLE_PRESETS", "~/.napari-ops-presets")).expanduser()
+
+
+def _preset_path(name: str) -> Path:
+    """`<STYLE_PRESET_DIR>/<name>.json`, the name reduced to a safe file stem."""
+    stem = re.sub(r"[^\w.-]+", "_", (name or "").strip()).strip("_") or "default"
+    return STYLE_PRESET_DIR / f"{stem}.json"
+
+
 class ChannelStyleLock:
     """Per-marker colormap + contrast limits remembered while locked (issue #62). PURE.
 
@@ -712,6 +759,7 @@ class ChannelStyleLock:
         self._on = False
         self.styles: dict = {}          # marker -> (colormap, contrast_limits)
         self.ranges: dict = {}          # marker -> contrast_limits_range (the slider span)
+        self.gammas: dict = {}          # marker -> gamma (#116: only when the user set one)
 
     @property
     def on(self) -> bool:
@@ -723,8 +771,9 @@ class ChannelStyleLock:
         if not self._on:
             self.styles.clear()
             self.ranges.clear()
+            self.gammas.clear()
 
-    def remember(self, marker, colormap, contrast_limits, contrast_limits_range=None):
+    def remember(self, marker, colormap, contrast_limits, contrast_limits_range=None, gamma=None):
         """Store the style; the slider range travels with it because napari sets
         ``contrast_limits_range = contrast_limits`` when limits are passed to
         ``add_image``, which parks both handles at the ends and reads as a reset."""
@@ -732,6 +781,8 @@ class ChannelStyleLock:
             self.styles[marker] = (colormap, tuple(float(v) for v in contrast_limits))
             if contrast_limits_range is not None:
                 self.ranges[marker] = tuple(float(v) for v in contrast_limits_range)
+            if gamma is not None:
+                self.gammas[marker] = float(gamma)
 
     def style_for(self, marker):
         """(colormap, contrast_limits) to apply, or (None, None) for the defaults."""
@@ -741,17 +792,62 @@ class ChannelStyleLock:
         """Slider span to restore, or None."""
         return self.ranges.get(marker) if self._on else None
 
+    def gamma_for(self, marker):
+        """Gamma to restore, or None (#116)."""
+        return self.gammas.get(marker) if self._on else None
+
     def attach(self, layer, marker):
         """Keep the stored style in step with the layer's controls (best-effort:
         a layer without these events just isn't tracked)."""
         def _capture(_evt=None, ly=layer, m=marker):
+            if getattr(self, "_applying", False):   # our own apply() echoing back, not the user
+                return
             self.remember(m, ly.colormap, ly.contrast_limits,
-                          getattr(ly, "contrast_limits_range", None))
+                          getattr(ly, "contrast_limits_range", None), getattr(ly, "gamma", None))
         try:
             layer.events.colormap.connect(_capture)
             layer.events.contrast_limits.connect(_capture)
         except Exception as e:
             print(f"style lock: cannot track {marker}: {e}")
+        with contextlib.suppress(Exception):          # gamma is newer than the fakes (#116)
+            layer.events.gamma.connect(_capture)
+
+    # ── export / import as one JSON preset (#116, #117) ──────────────────────────
+    def snapshot(self, live: dict) -> dict:
+        """JSON-ready preset: the shown layers (`live`, marker -> layer) as they are
+        right now, plus every marker the store remembers but is not shown. Works
+        with the lock off (then it is just the shown layers)."""
+        chans = {}
+        for m, (cmap, limits) in self.styles.items():
+            chans[m] = {"colormap": _colormap_to_json(cmap), "contrast_limits": list(limits),
+                        "contrast_limits_range": list(r) if (r := self.ranges.get(m)) else None,
+                        "gamma": self.gammas.get(m)}
+        for m, ly in live.items():
+            rng = getattr(ly, "contrast_limits_range", None)
+            g = getattr(ly, "gamma", None)
+            chans[m] = {"colormap": _colormap_to_json(ly.colormap),
+                        "contrast_limits": [float(v) for v in ly.contrast_limits],
+                        "contrast_limits_range": [float(v) for v in rng] if rng is not None else None,
+                        "gamma": float(g) if g is not None else None}
+        return {"version": 1, "channels": chans}
+
+    def load(self, data: dict, known=None):
+        """Turn the lock on and remember every channel of the preset whose marker
+        is in `known` (None = all). Returns (applied, skipped) marker lists; an
+        unknown `version` raises before anything is touched (#117: warn, skip,
+        never hard-fail on a missing channel)."""
+        if data.get("version") != 1:
+            raise ValueError(f"unknown preset version {data.get('version')!r}")
+        self.on = True
+        applied, skipped = [], []
+        for m, st in (data.get("channels") or {}).items():
+            if known is not None and m not in known:
+                skipped.append(m)
+                continue
+            self.remember(m, _colormap_from_json(st.get("colormap")), st["contrast_limits"],
+                          st.get("contrast_limits_range"), st.get("gamma"))
+            applied.append(m)
+        return applied, skipped
 
     # ── base PHE layer, per channel index (#91) ──────────────────────────────────
     @staticmethod
@@ -759,7 +855,7 @@ class ChannelStyleLock:
         """Store key for the base `PHE [tile N]` layer's channel `channel`."""
         return f"PHE ch {int(channel)}"
 
-    def _apply(self, layer, key):
+    def apply(self, layer, key):
         """Put the stored style for `key` on `layer`; True when something was applied."""
         cmap, limits = self.style_for(key)
         if limits is None:
@@ -772,9 +868,14 @@ class ChannelStyleLock:
             if cmap is not None:
                 layer.colormap = cmap
             layer.contrast_limits = limits
+            g = self.gamma_for(key)
+            if g is not None:
+                layer.gamma = g
         finally:
             self._applying = False
         return True
+
+    _apply = apply
 
     def apply_base(self, layer, channel):
         """A fresh field's PHE layer comes up in the stored style of the channel shown."""
@@ -797,7 +898,7 @@ class ChannelStyleLock:
             if getattr(self, "_applying", False):
                 return
             self.remember(self.base_key(_channel()), ly.colormap, ly.contrast_limits,
-                          getattr(ly, "contrast_limits_range", None))
+                          getattr(ly, "contrast_limits_range", None), getattr(ly, "gamma", None))
 
         def _on_step(_evt=None, ly=layer):
             self._apply(ly, self.base_key(_channel()))
@@ -805,6 +906,8 @@ class ChannelStyleLock:
         try:
             layer.events.colormap.connect(_capture)
             layer.events.contrast_limits.connect(_capture)
+            with contextlib.suppress(Exception):
+                layer.events.gamma.connect(_capture)
             old = getattr(self, "_base_step_cb", None)
             if old is not None:
                 with contextlib.suppress(Exception):
@@ -850,6 +953,9 @@ def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None
                 with contextlib.suppress(Exception):
                     layer.contrast_limits_range = rng
                     layer.contrast_limits = locked_limits
+            if (g := lock.gamma_for(labels[i])) is not None:       # #116
+                with contextlib.suppress(Exception):
+                    layer.gamma = g
             lock.attach(layer, labels[i])
         names.append(name)
     return names
@@ -901,6 +1007,9 @@ def _add_sbs_base_overlay(viewer, sbs_well, field, sites, bases, lock=None) -> l
                     with contextlib.suppress(Exception):
                         layer.contrast_limits_range = rng
                         layer.contrast_limits = locked_limits
+                if (g := lock.gamma_for(label)) is not None:       # #116
+                    with contextlib.suppress(Exception):
+                        layer.gamma = g
                 lock.attach(layer, label)
             names.append(layer.name)
     return names
@@ -1004,6 +1113,14 @@ def _sbs_sites_for(field: str) -> list[str]:
         print(f"SBS: no matched site for PHE tile {field}; falling back to SBS index {field}")
         return [field]
     return [str(s) for s in sites]
+
+
+def _sbs_sites_matched(field: str) -> list[str]:
+    """#143: the SBS sites the merge table matched to PHE tile `field`, most
+    matches first; [] for an unmatched tile. No PHE-index fallback here: PHE
+    tiles and SBS sites are different grids (#20), so index N of one says
+    nothing about the other (tile 26 → "site 26" was unrelated and unreadable)."""
+    return [str(s) for s in matched_sbs_sites(MERGE_PARQUET, field)]
 
 
 def load_field_matches(parquet_path, field_id, modality):
@@ -2224,6 +2341,13 @@ class FieldNavigator(Container):
         # overlay layer. One box for all channels; untick = defaults again.
         self._lock = CheckBox(text="Lock channel style", value=False,
                               tooltip="Remember each marker's colormap and contrast limits across fields")
+        # Style presets (#116 export, #117 import): the Lock store as one named JSON
+        # file under STYLE_PRESET_DIR. ponytail: a name box + two buttons, not a
+        # file dialog — the viewer runs in a container behind xpra, so a dialog
+        # would browse the container's disk; a dropdown of saved names if asked.
+        self._preset = LineEdit(label="Preset", tooltip="Name of the style preset to export or import")
+        self._export = PushButton(text="Export style", tooltip="Save the current channel colormaps, contrast and gamma under this preset name")
+        self._import = PushButton(text="Import style", tooltip="Apply the saved preset; turns Lock channel style on")
         # Whole-well mode (issues #3/#8): swap the per-field view for the
         # positions-rendered well mosaic + sampled matched cells. One canvas, one
         # mode — per-field widgets are disabled while it is on.
@@ -2267,6 +2391,8 @@ class FieldNavigator(Container):
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
         self._show_sbs_ch.changed.connect(self._toggle_sbs_channels)
         self._lock.changed.connect(self._toggle_lock)
+        self._export.clicked.connect(self._export_style)
+        self._import.clicked.connect(self._import_style)
         self._show_well.changed.connect(self._toggle_well)
         self._show_tiles.changed.connect(self._toggle_tiles)
         self._gene.changed.connect(self._on_gene_text)
@@ -2282,13 +2408,14 @@ class FieldNavigator(Container):
                             layout="horizontal", labels=False)
         gene_row = Container(widgets=[self._find, self._prev_hit, self._next_hit],
                              layout="horizontal", labels=False)
+        preset_row = Container(widgets=[self._export, self._import], layout="horizontal", labels=False)
         super().__init__(
             widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_masks, self._outline,
-                     self._channels, self._show_channels, self._show_sbs_ch, self._lock, self._show_well, self._show_tiles,
+                     self._channels, self._show_channels, self._show_sbs_ch, self._lock, self._preset, preset_row, self._show_well, self._show_tiles,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
         )
-        _compact(self, nav_row, gene_row)
+        _compact(self, nav_row, gene_row, preset_row)
         self._start_match_count_scan()   # #97: off the UI thread; status says "…" until it lands
         # NB: the first field is loaded AFTER the event loop starts (see
         # __main__), not here — loading before napari.run() blocks the window
@@ -2756,6 +2883,62 @@ class FieldNavigator(Container):
                                           base.colormap, base.contrast_limits,
                                           getattr(base, "contrast_limits_range", None))
 
+    # ── style presets (#116 export, #117 import) ─────────────────────────────────
+    def _styled_layers(self) -> dict:
+        """marker -> shown layer for everything the lock can style: the picker
+        overlays by marker name and the base PHE layer under its channel key."""
+        live = {}
+        for ly in list(self._viewer.layers):
+            name = getattr(ly, "name", "")
+            if name in self._overlay_names:
+                live[name.rsplit(" [", 1)[0]] = ly
+        base = self._phe_base_layer()
+        if base is not None:
+            with contextlib.suppress(Exception):
+                live[self._style_lock.base_key(self._viewer.dims.current_step[0])] = base
+        return live
+
+    def _known_style_keys(self) -> set:
+        """Markers this dataset can show: the PHE labels, their `PHE ch k` keys, the SBS bases."""
+        return set(self._ch_labels) | {ChannelStyleLock.base_key(k) for k in range(len(self._ch_labels))} \
+            | {f"SBS_{b}" for b in SBS_BASE_ORDER}
+
+    def _export_style(self, _=None):
+        """#116: write the shown layers' style (+ what the lock remembers) to
+        `<STYLE_PRESET_DIR>/<Preset>.json`."""
+        path = _preset_path(self._preset.value)
+        try:
+            data = self._style_lock.snapshot(self._styled_layers())
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data, indent=2))
+        except Exception as e:
+            self._status.value = f"Export failed: {e}"
+            return
+        self._status.value = f"Exported {len(data['channels'])} channel styles → {path}"
+
+    def _import_style(self, _=None):
+        """#117: load the named preset into the lock (ticking Lock first, so its
+        capture of the current look cannot overwrite the file), apply it to the
+        layers shown now, and name the channels the file has but this data lacks."""
+        path = _preset_path(self._preset.value)
+        if not path.exists():
+            have = sorted(p.stem for p in path.parent.glob("*.json")) if path.parent.exists() else []
+            self._status.value = f"No preset {path.name}; saved: {', '.join(have) or 'none'}"
+            return
+        try:
+            data = json.loads(path.read_text())
+            self._lock.value = True
+            applied, skipped = self._style_lock.load(data, known=self._known_style_keys())
+        except Exception as e:
+            self._status.value = f"Import failed: {e}"
+            return
+        live = self._styled_layers()
+        shown = sum(1 for m, ly in live.items() if self._style_lock.apply(ly, m))
+        msg = f"Imported {len(applied)} channel styles from {path.stem} ({shown} shown now)"
+        if skipped:
+            msg += f"; not in this data: {', '.join(skipped)}"
+        self._status.value = msg
+
     def _phe_base_layer(self):
         """The current field's `PHE [tile N]` layer, or None (whole-well mode, not loaded)."""
         name = _layer_name("PHE", self._fields[self._idx])
@@ -2786,13 +2969,14 @@ class FieldNavigator(Container):
         phe_idx = [i for i in self._overlay_indices if not isinstance(i, tuple)]
         bases = [i[1] for i in self._overlay_indices if isinstance(i, tuple)]
         names = []
+        sites = _sbs_sites_matched(field) if bases else []     # #143: matched sites only
         with _quiet_selection(self._viewer):
             if phe_idx:
                 names += _add_channel_overlay(self._viewer, self._phe, field,
                                               phe_idx, self._ch_labels, self._ch_colors,
                                               lock=self._style_lock)
             if bases:   # #103: SBS bases, one layer per base per overlapping site (#84)
-                names += _add_sbs_base_overlay(self._viewer, self._sbs, field, _sbs_sites_for(field),
+                names += _add_sbs_base_overlay(self._viewer, self._sbs, field, sites,
                                                bases, lock=self._style_lock)
         self._overlay_names = names
         for ly in self._sbs_channel_layers():   # #118: eye-icon changes re-sync the group box
@@ -2800,7 +2984,12 @@ class FieldNavigator(Container):
                 ly.events.visible.connect(self._sync_sbs_channels_box)
         self._sync_sbs_channels_box()
         picked = ", ".join(_pick_label(i, self._ch_labels) for i in self._overlay_indices)
-        self._status.value = f"Overlay: {picked} [tile {field}]"
+        # #143: an SBS pick that built nothing says why, instead of reporting the pick as shown
+        problem = ""
+        if bases and not any(str(n).startswith("SBS_") for n in names):
+            problem = (f"No SBS layers: tile {field} has no matched SBS site" if not sites
+                       else f"No SBS layers: site {', '.join(sites)} could not be opened (see log)")
+        self._status.value = problem or f"Overlay: {picked} [tile {field}]"
 
     def _sbs_channel_layers(self):
         return [ly for ly in self._viewer.layers if str(getattr(ly, "name", "")).startswith("SBS_")]
