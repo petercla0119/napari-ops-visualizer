@@ -2664,10 +2664,10 @@ class FieldNavigator(Container):
             for ly in self._viewer.layers:
                 if ly.name.startswith("SBS "):
                     ly.visible = value
-        if value:
-            self._sync_sbs_matches()             # #150: the Show SBS matches box decides for the points
         with contextlib.suppress(Exception):
-            self._sync_view_radio()
+            self._sync_view_radio()              # View follows the box (PHE -> Both) ...
+        if value:
+            self._sync_sbs_matches()             # #150: ... and only then the matches box applies
 
     def _toggle_masks(self, value):
         """Reveal the phenotype segmentation masks: build them on first show,

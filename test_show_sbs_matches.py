@@ -76,3 +76,10 @@ def test_checkbox_is_wired_right_under_show_sbs_cycles():
     assert "self._show_sbs_matches.changed.connect(self._toggle_sbs_matches)" in init
     assert "self._show_sbs, self._show_sbs_matches," in init          # directly under Show SBS cycles in the dock
     assert "_sync_sbs_matches" in inspect.getsource(sv.FieldNavigator._apply_view)   # View = Both brings it back per the box
+
+
+def test_toggle_sbs_applies_the_box_after_the_view_radio_has_followed():
+    # in-image 2026-11-04: View starts at PHE; Show SBS cycles flips it to Both via _sync_view_radio,
+    # so the box must be applied AFTER that call or the PHE guard skips it and the points come up shown
+    src = inspect.getsource(sv.FieldNavigator._toggle_sbs)
+    assert src.index("_sync_view_radio()") < src.index("_sync_sbs_matches()")
