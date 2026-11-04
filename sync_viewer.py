@@ -1115,6 +1115,14 @@ def _sbs_sites_for(field: str) -> list[str]:
     return [str(s) for s in sites]
 
 
+def _sbs_sites_matched(field: str) -> list[str]:
+    """#143: the SBS sites the merge table matched to PHE tile `field`, most
+    matches first; [] for an unmatched tile. No PHE-index fallback here: PHE
+    tiles and SBS sites are different grids (#20), so index N of one says
+    nothing about the other (tile 26 → "site 26" was unrelated and unreadable)."""
+    return [str(s) for s in matched_sbs_sites(MERGE_PARQUET, field)]
+
+
 def load_field_matches(parquet_path, field_id, modality):
     """Matched cells for one field, one modality.
 
@@ -2961,13 +2969,14 @@ class FieldNavigator(Container):
         phe_idx = [i for i in self._overlay_indices if not isinstance(i, tuple)]
         bases = [i[1] for i in self._overlay_indices if isinstance(i, tuple)]
         names = []
+        sites = _sbs_sites_matched(field) if bases else []     # #143: matched sites only
         with _quiet_selection(self._viewer):
             if phe_idx:
                 names += _add_channel_overlay(self._viewer, self._phe, field,
                                               phe_idx, self._ch_labels, self._ch_colors,
                                               lock=self._style_lock)
             if bases:   # #103: SBS bases, one layer per base per overlapping site (#84)
-                names += _add_sbs_base_overlay(self._viewer, self._sbs, field, _sbs_sites_for(field),
+                names += _add_sbs_base_overlay(self._viewer, self._sbs, field, sites,
                                                bases, lock=self._style_lock)
         self._overlay_names = names
         for ly in self._sbs_channel_layers():   # #118: eye-icon changes re-sync the group box
@@ -2975,7 +2984,12 @@ class FieldNavigator(Container):
                 ly.events.visible.connect(self._sync_sbs_channels_box)
         self._sync_sbs_channels_box()
         picked = ", ".join(_pick_label(i, self._ch_labels) for i in self._overlay_indices)
-        self._status.value = f"Overlay: {picked} [tile {field}]"
+        # #143: an SBS pick that built nothing says why, instead of reporting the pick as shown
+        problem = ""
+        if bases and not any(str(n).startswith("SBS_") for n in names):
+            problem = (f"No SBS layers: tile {field} has no matched SBS site" if not sites
+                       else f"No SBS layers: site {', '.join(sites)} could not be opened (see log)")
+        self._status.value = problem or f"Overlay: {picked} [tile {field}]"
 
     def _sbs_channel_layers(self):
         return [ly for ly in self._viewer.layers if str(getattr(ly, "name", "")).startswith("SBS_")]
