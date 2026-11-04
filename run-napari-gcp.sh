@@ -71,6 +71,10 @@ case "$BRIEFLOW_OUTPUT" in
   *) DATA_MOUNT=(-v "${BRIEFLOW_OUTPUT}:${BRIEFLOW_OUTPUT}:ro") ;;
 esac
 
+# -X faulthandler (2026-11-04): a native crash (seen: Mesa swrast segfaults) kills
+# napari with no Python traceback; the fault handler prints the Python stack of
+# every thread to stderr (docker logs) at the signal, so the log says what the
+# viewer was doing. Costs nothing while nothing crashes.
 # Self-heal (#49): the image's own command starts napari with `--start`, so when
 # napari dies (seen: a Mesa swrast segfault) xpra keeps serving an empty session
 # and Docker sees a healthy container. Run xpra with `--start-child` +
@@ -84,7 +88,7 @@ docker run -d --name "$CONTAINER" \
     --restart unless-stopped \
     -p "127.0.0.1:${PORT}:${PORT}" \
     -e "XPRA_PORT=${PORT}" \
-    -e "XPRA_START=python3 -u /workspace/sync_viewer.py" \
+    -e "XPRA_START=python3 -X faulthandler -u /workspace/sync_viewer.py" \
     -e "XPRA_XVFB_SCREEN=${XPRA_XVFB_SCREEN}" \
     -e "XPRA_EXIT_WITH_CLIENT=${XPRA_EXIT_WITH_CLIENT}" \
     -e "BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT}" \
