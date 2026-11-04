@@ -794,6 +794,8 @@ class ChannelStyleLock:
         """Keep the stored style in step with the layer's controls (best-effort:
         a layer without these events just isn't tracked)."""
         def _capture(_evt=None, ly=layer, m=marker):
+            if getattr(self, "_applying", False):   # our own apply() echoing back, not the user
+                return
             self.remember(m, ly.colormap, ly.contrast_limits,
                           getattr(ly, "contrast_limits_range", None), getattr(ly, "gamma", None))
         try:

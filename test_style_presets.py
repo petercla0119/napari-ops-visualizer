@@ -50,6 +50,27 @@ def test_attach_tracks_gamma_changes():
     assert lock.style_for("MAP2") == ("gray", (0.0, 100.0))
 
 
+class _EchoLayer(_Layer):
+    """napari fires the colormap / contrast events as soon as the attribute is set."""
+    def __setattr__(self, k, v):
+        object.__setattr__(self, k, v)
+        if k in ("colormap", "contrast_limits", "gamma") and hasattr(self, "events"):
+            getattr(self.events, k)()
+
+
+def test_apply_on_an_attached_layer_is_not_overwritten_by_its_own_echo():
+    # in-image 2026-11-04: import set the colormap + contrast on MAP2 but gamma stayed 1.0 —
+    # each set fired the capture hook, which stored the layer's OLD gamma before apply reached it
+    lock = sv.ChannelStyleLock(); lock.on = True
+    ly = _EchoLayer(); lock.attach(ly, "MAP2")
+    lock.remember("MAP2", "magma", (100.0, 3000.0), (0.0, 5502.0), gamma=0.6)
+    assert lock.apply(ly, "MAP2")
+    assert (ly.colormap, ly.gamma) == ("magma", 0.6)
+    assert lock.gamma_for("MAP2") == 0.6                   # the store kept the imported value
+    ly.gamma = 0.3                                          # a real user change still tracks
+    assert lock.gamma_for("MAP2") == 0.3
+
+
 # ── snapshot (export) ───────────────────────────────────────────────────────────
 def test_snapshot_live_layers_win_and_the_store_fills_the_rest():
     lock = sv.ChannelStyleLock(); lock.on = True
