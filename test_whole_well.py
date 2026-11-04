@@ -427,7 +427,7 @@ def test_dock_is_compacted_and_capped(monkeypatch):
     # container and the dock, status wraps, channel list scrolls. Source + a
     # tolerant _compact that swallows a missing native widget.
     src = inspect.getsource(sv.FieldNavigator.__init__)
-    assert 'layout="horizontal"' in src and src.count("Container(widgets=[") == 2
+    assert 'layout="horizontal"' in src and src.count("Container(widgets=[") == 3   # nav, gene, preset rows (#116)
     assert 'LineEdit(label="Field"' in src and 'label="Channels"' in src
     main = Path(sv.__file__).read_text()
     assert "dock.setMaximumWidth(_DOCK_WIDTH)" in main and sv._DOCK_WIDTH <= 300

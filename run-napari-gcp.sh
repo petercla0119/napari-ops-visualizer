@@ -58,6 +58,10 @@ XPRA_EXIT_WITH_CLIENT=${XPRA_EXIT_WITH_CLIENT:-no}
 # Persistent numba cache on the VM disk so the label colormap compiles once.
 NUMBA_CACHE=${NUMBA_CACHE:-$HOME/napari-cache/numba}
 mkdir -p "$NUMBA_CACHE"
+# Style presets (#116/#117): the Export/Import buttons read and write JSON files
+# here, so they outlive a relaunch and can be copied off the VM for sharing.
+STYLE_PRESETS=${STYLE_PRESETS:-$HOME/napari-presets}
+mkdir -p "$STYLE_PRESETS"
 
 # Local-disk mode: when BRIEFLOW_OUTPUT is a filesystem path (not gs://), bind-mount
 # it read-only at the same in-container path so the viewer reads it directly.
@@ -92,6 +96,8 @@ docker run -d --name "$CONTAINER" \
     -e "PHE_CHANNEL_LABELS=${PHE_CHANNEL_LABELS}" \
     -e "NUMBA_CACHE_DIR=/cache/numba" \
     -v "${NUMBA_CACHE}:/cache/numba" \
+    -e "NAPARI_STYLE_PRESETS=/presets" \
+    -v "${STYLE_PRESETS}:/presets" \
     "${POINTS_ENV[@]}" \
     "${DATA_MOUNT[@]}" \
     "$IMAGE" /bin/sh -c "$XPRA_CMD"
