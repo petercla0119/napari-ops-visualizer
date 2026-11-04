@@ -72,7 +72,7 @@ def test_box_follows_the_eye_icon():
 
 def test_checkbox_is_wired_right_under_show_sbs_cycles():
     init = inspect.getsource(sv.FieldNavigator.__init__)
-    assert 'CheckBox(text="Show SBS matches", value=True' in init
+    assert 'CheckBox(text="Show SBS matches", value=False' in init   # off by default, like Show PHE matches (#136)
     assert "self._show_sbs_matches.changed.connect(self._toggle_sbs_matches)" in init
     assert "self._show_sbs, self._show_sbs_matches," in init          # directly under Show SBS cycles in the dock
     assert "_sync_sbs_matches" in inspect.getsource(sv.FieldNavigator._apply_view)   # View = Both brings it back per the box
@@ -83,3 +83,30 @@ def test_toggle_sbs_applies_the_box_after_the_view_radio_has_followed():
     # so the box must be applied AFTER that call or the PHE guard skips it and the points come up shown
     src = inspect.getsource(sv.FieldNavigator._toggle_sbs)
     assert src.index("_sync_view_radio()") < src.index("_sync_sbs_matches()")
+
+
+def test_view_both_with_box_off_keeps_the_layer_hidden_despite_the_restore_event():
+    # in-image 2026-11-04: View = PHE hid the layer, box unticked, View = Both restored it and the
+    # eye-icon hook flipped the box back on before the box was applied
+    nav = _nav(["SBS matches [tile 443]", "SBS [site 135]"], view="PHE", box=True)
+    nav._show_phe, nav._show_sbs = type("CB", (), {"value": True})(), type("CB", (), {"value": True})()
+    nav._show_phe_ch = type("CB", (), {"value": True, "visible": False})()
+    nav._show_sbs_ch = type("CB", (), {"value": True, "visible": False, "changed": _Em()})()
+    nav._sbs_ch_events_off = False
+    nav._overlay_names, nav._view_hidden = [], set()
+    nav._show_matches = type("CB", (), {"value": False, "changed": _Em()})()
+    nav._sync_sbs_matches = nav._sync_sbs_matches  # bound
+    ly = nav._viewer.layers[0]
+    # wire the eye hook the way _sync_sbs_matches does, with a layer whose setter fires it
+    class _EchoLayer(_Layer):
+        def __setattr__(self, k, v):
+            object.__setattr__(self, k, v)
+            if k == "visible" and hasattr(self, "events"):
+                for cb in self.events.visible.cbs: cb()
+    echo = _EchoLayer("SBS matches [tile 443]"); nav._viewer.layers[0] = echo
+    echo.events.visible.connect(nav._sync_sbs_matches_box); echo._sbs_matches_hooked = True
+    nav._apply_view()                                    # View = PHE -> hidden
+    assert echo.visible is False
+    nav._show_sbs_matches.value = False                  # user unticks while PHE is shown
+    nav._view.value = "Both"; nav._apply_view()
+    assert echo.visible is False and nav._show_sbs_matches.value is False

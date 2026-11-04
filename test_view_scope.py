@@ -84,7 +84,8 @@ def test_view_sbs_hides_every_phe_layer_and_keeps_every_sbs_layer():
     v = _vis(nav)
     assert all(v[n] for n in v if n.startswith("SBS")), v
     assert all(not v[n] for n in v if not n.startswith("SBS")), v
-    assert nav._show_phe.value is False and nav._show_matches.value is False and nav._show_phe_ch.value is False
+    assert nav._show_phe.value is False and nav._show_phe_ch.value is False
+    assert nav._show_matches.value is True            # #136: View hides the layer but leaves the box alone; the box decides when PHE returns
 
 
 def test_view_both_restores_only_what_view_hid():

@@ -52,4 +52,4 @@ def test_boxes_stay_enabled_in_well_mode_and_reset_when_it_opens():
     per_field = inspect.getsource(sv.FieldNavigator._per_field.fget)
     assert "self._show_phe" not in per_field and "self._show_matches" not in per_field
     on = inspect.getsource(sv.FieldNavigator._toggle_well)
-    assert "self._set_phe_checkbox_quietly(True)" in on and "self._set_matches_checkbox_quietly(True)" in on
+    assert "self._set_phe_checkbox_quietly(True)" in on and "self._apply_view()" in on   # #136: the matches box decides on entry
