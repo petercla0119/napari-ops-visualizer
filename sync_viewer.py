@@ -744,8 +744,9 @@ def _preset_path(name: str) -> Path:
     return STYLE_PRESET_DIR / f"{stem}.json"
 
 
-def _preset_names() -> list:
-    """#144: the saved presets, by file stem, sorted — the `Saved` dropdown's choices."""
+def _preset_names(*_) -> list:
+    """#144: the saved presets, by file stem, sorted — the `Saved` dropdown's choices.
+    magicgui calls a `choices` callable with the widget as its argument; accept and ignore it."""
     try:
         return sorted(p.stem for p in STYLE_PRESET_DIR.glob("*.json"))
     except Exception:

@@ -207,6 +207,7 @@ def test_preset_names_lists_the_json_stems_sorted(monkeypatch, tmp_path):
         (tmp_path / f"{n}.json").write_text("{}")
     (tmp_path / "notes.txt").write_text("x")
     assert sv._preset_names() == ["alpha", "map-tomm", "zeta"]
+    assert sv._preset_names(object()) == ["alpha", "map-tomm", "zeta"]   # magicgui passes the widget to a choices callable (in-image crash 2026-11-05)
 
 
 def test_scope_filter_keeps_only_the_chosen_group():
