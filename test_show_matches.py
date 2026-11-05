@@ -46,3 +46,60 @@ def test_checkbox_is_wired_and_resets_on_load():
     assert "self._show_phe, self._show_matches," in init                 # right under Show PHE in the dock
     assert "self._show_matches" not in inspect.getsource(sv.FieldNavigator._per_field.fget)   # #121: enabled in Whole-well mode too
     assert "self._apply_view()" in inspect.getsource(sv.FieldNavigator._go_load)   # #136: a load applies the box, it does not force it on
+
+
+# ── #140: box and layer must agree whichever side changes ────────────────────────
+class _Em:
+    def __init__(self): self.cbs = []
+    def connect(self, cb): self.cbs.append(cb)
+
+
+class _EchoLayer:
+    """napari fires events.visible as soon as .visible is set (the eye icon path)."""
+    def __init__(self, name):
+        object.__setattr__(self, "name", name); object.__setattr__(self, "visible", True)
+        object.__setattr__(self, "events", type("E", (), {"visible": _Em()})())
+    def __setattr__(self, k, v):
+        object.__setattr__(self, k, v)
+        if k == "visible":
+            for cb in self.events.visible.cbs: cb()
+
+
+def _nav140(box=True, view="Both", names=("PHE [tile 443]", "PHE matches [tile 443]")):
+    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
+    nav._viewer = type("V", (), {"layers": [_EchoLayer(n) for n in names]})()
+    nav._fields, nav._idx = ["443"], 0
+    nav._show_well = type("CB", (), {"value": False})()
+    nav._view = type("R", (), {"value": view})()
+    nav._show_matches = type("CB", (), {"value": box, "changed": _Em()})()
+    nav._phe_matches_events_off = False
+    return nav
+
+
+def test_eye_icon_on_phe_matches_updates_the_box():
+    nav = _nav140(box=True)
+    nav._sync_phe_matches()                                   # applies the box, hooks the eye once
+    nav._viewer.layers[1].visible = False                     # user clicks the eye
+    assert nav._show_matches.value is False
+    nav._viewer.layers[1].visible = True
+    assert nav._show_matches.value is True
+
+
+def test_sync_phe_matches_applies_the_box_and_hooks_once():
+    nav = _nav140(box=False)
+    nav._sync_phe_matches(); nav._sync_phe_matches()
+    ly = nav._viewer.layers[1]
+    assert ly.visible is False and len(ly.events.visible.cbs) == 1
+    assert nav._viewer.layers[0].visible is True              # the image layer is not touched
+
+
+def test_sync_phe_matches_under_view_sbs_leaves_the_hidden_layer_alone():
+    nav = _nav140(box=True, view="SBS")
+    nav._viewer.layers[1].visible = False
+    nav._sync_phe_matches()
+    assert nav._viewer.layers[1].visible is False
+
+
+def test_apply_view_uses_the_sync_and_guards_the_restore():
+    src = inspect.getsource(sv.FieldNavigator._apply_view)
+    assert "_sync_phe_matches()" in src and "_phe_matches_events_off = True" in src
