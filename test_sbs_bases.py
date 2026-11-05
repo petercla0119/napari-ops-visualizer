@@ -110,6 +110,10 @@ def test_rebuild_overlay_routes_phe_and_sbs_picks(monkeypatch):
     nav._show_channels = type("CB", (), {"value": True})()
     nav._show_sbs_ch = type("CB", (), {"value": True, "visible": False, "changed": _Emitter()})()   # #118 group box
     nav._sbs_ch_events_off = False
+    nav._show_phe_ch = type("CB", (), {"value": True, "visible": False, "changed": _Emitter()})()   # #138 PHE channels box
+    nav._phe_ch_events_off = False
+    nav._view = type("R", (), {"value": "Both"})()                                              # #147 View scope
+    nav._show_matches = type("CB", (), {"value": True, "changed": _Emitter()})()
     nav._status = type("S", (), {"value": ""})()
     calls = []
     monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())
@@ -127,7 +131,8 @@ def test_show_phe_leaves_sbs_base_overlays_alone():
     nav._fields, nav._idx = ["419"], 0
     nav._overlay_names = ["DAPI [tile 419]", "SBS_G [site 150]"]
     nav._show_well = type("CB", (), {"value": False})()   # #121: tile mode
-    assert nav._phe_image_names() == {"PHE [tile 419]", "DAPI [tile 419]"}
+    assert nav._phe_image_names() == {"PHE [tile 419]"}                 # #138: overlays moved to Show PHE channels
+    assert nav._phe_channel_names() == {"DAPI [tile 419]"}
 
 
 def test_picker_is_built_from_picker_choices():
@@ -159,6 +164,10 @@ def _nav_for_143(monkeypatch, sites, built):
     nav._show_channels = type("CB", (), {"value": True})()
     nav._show_sbs_ch = type("CB", (), {"value": True, "visible": False, "changed": _Emitter()})()
     nav._sbs_ch_events_off = False
+    nav._show_phe_ch = type("CB", (), {"value": True, "visible": False, "changed": _Emitter()})()   # #138 PHE channels box
+    nav._phe_ch_events_off = False
+    nav._view = type("R", (), {"value": "Both"})()                                              # #147 View scope
+    nav._show_matches = type("CB", (), {"value": True, "changed": _Emitter()})()
     nav._status = type("S", (), {"value": ""})()
     calls = []
     monkeypatch.setattr(sv, "_quiet_selection", lambda v: _Null())

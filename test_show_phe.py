@@ -1,7 +1,8 @@
 """Show PHE checkbox (issue #69): hide/show the PHE image layers of the current
 field from the Field Navigator without hunting through napari's layer list.
-Affects `PHE [field]` and the channel-overlay layers only; SBS, mask and points
-layers are untouched; resets to checked on every field load. Fake viewer, no Qt.
+Affects the base `PHE [field]` layer only (#138 moved the channel-overlay layers
+to their own `Show PHE channels` box); SBS, mask and points layers are untouched;
+resets to checked on every field load. Fake viewer, no Qt.
 
 Run:
     python -m pytest -q test_show_phe.py
@@ -24,12 +25,12 @@ def _nav(names, overlay=()):
     return nav
 
 
-def test_toggle_hides_and_shows_phe_image_layers_only():
+def test_toggle_hides_and_shows_the_base_phe_layer_only():
     nav = _nav(["PHE [tile 443]", "PHE matches [tile 443]", "PHE cells [tile 443]", "SBS [site 135]", "SBS matches [site 135]",
                 "DAPI [tile 443]", "MAP2 [tile 443]"], overlay=["DAPI [tile 443]", "MAP2 [tile 443]"])
     nav._toggle_phe(False)
     vis = {ly.name: ly.visible for ly in nav._viewer.layers}
-    assert vis == {"PHE [tile 443]": False, "DAPI [tile 443]": False, "MAP2 [tile 443]": False,
+    assert vis == {"PHE [tile 443]": False, "DAPI [tile 443]": True, "MAP2 [tile 443]": True,   # #138: overlays have their own box
                    "PHE matches [tile 443]": True, "PHE cells [tile 443]": True, "SBS [site 135]": True, "SBS matches [site 135]": True}
     nav._toggle_phe(True)
     assert all(ly.visible for ly in nav._viewer.layers)
