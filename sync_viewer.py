@@ -1358,6 +1358,16 @@ _MASK_OUTLINE = False
 
 def _style_mask(layer):
     """Apply the current filled/outline style to one Labels layer."""
+    # #161: the masks are read-only here, and the Labels drawing tools bring vispy
+    # polygon / ellipse meshes onto the canvas that Mesa's software GL has
+    # segfaulted on (the crash frames end on bare MeshVisual draws right after
+    # the mask layers). No editing → no polygon or brush-circle overlay can draw.
+    with contextlib.suppress(Exception):
+        layer.editable = False
+    for key in ("polygon", "brush_stroke"):
+        with contextlib.suppress(Exception):
+            layer._overlays[key].visible = False
+
     if _MASK_OUTLINE:
         layer.contour, layer.opacity = 1, 1.0
     else:
