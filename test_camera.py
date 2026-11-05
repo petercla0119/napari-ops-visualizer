@@ -55,4 +55,5 @@ def test_draw_trace_is_opt_in_and_names_the_layer():
     assert 'os.environ.get("NAPARI_DRAW_TRACE")' in main            # off unless asked for
     assert "_vv.Visual.draw = _traced" in block                       # hooks the leaf draw, where the stack ends
     assert "layer_to_visual" in block and "_subvisuals" in block      # resolves a node (or sub-visual) to its layer name
+    assert "_overlay_to_visual" in block and "chain=" in block            # names overlays, else the parent-chain classes (never a bare "?")
     assert 'print(f"draw ' in block                                   # one line per draw, flushed, so the last one survives a segfault

@@ -3345,6 +3345,8 @@ if __name__ == "__main__":
             _qtv = viewer.window._qt_viewer
 
             def _owner(node):
+                """Layer name, or `overlay:<Type>` for a canvas / layer overlay, or the
+                parent-chain class names when neither matches (so '?' never hides a clue)."""
                 try:
                     canvas = _qtv.canvas
                     owners = {}
@@ -3354,16 +3356,26 @@ if __name__ == "__main__":
                             owners[id(root)] = layer.name
                             for sub in getattr(root, "_subvisuals", []) or []:
                                 owners[id(sub)] = layer.name
+                        for ov, ovis in (getattr(vis, "overlays", None) or {}).items():
+                            on = getattr(ovis, "node", None)
+                            if on is not None:
+                                owners[id(on)] = f"overlay:{type(ov).__name__} of {layer.name}"
+                    for ov, ovis in (getattr(canvas, "_overlay_to_visual", None) or {}).items():
+                        on = getattr(ovis, "node", None)
+                        if on is not None:
+                            owners[id(on)] = f"overlay:{type(ov).__name__}"
                     n = node
+                    chain = []
                     for _ in range(12):
                         if n is None:
                             break
                         if id(n) in owners:
                             return owners[id(n)]
+                        chain.append(type(n).__name__)
                         n = getattr(n, "parent", None)
-                except Exception:
-                    pass
-                return "?"
+                    return "? chain=" + ">".join(chain)
+                except Exception as e:
+                    return f"? ({e})"
 
             def _traced(self, *a, **k):
                 try:
