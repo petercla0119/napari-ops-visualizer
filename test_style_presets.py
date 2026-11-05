@@ -164,7 +164,7 @@ def test_navigator_has_the_preset_box_and_the_two_buttons_next_to_lock():
     assert 'LineEdit(label="Preset"' in src
     assert "self._export.clicked.connect(self._export_style)" in src
     assert "self._import.clicked.connect(self._import_style)" in src
-    assert "self._lock, self._preset, preset_row" in src       # name box + buttons sit right under the Lock box
+    assert "self._lock, self._preset, self._preset_pick, self._import_scope, preset_row" in src   # name box, saved list, scope, buttons under the Lock box (#144)
 
 
 def test_import_ticks_lock_before_loading_so_the_capture_does_not_clobber_the_file():
@@ -190,3 +190,50 @@ def test_ticking_lock_captures_the_current_gamma():
     nav._toggle_lock(True)
     assert nav._style_lock.gamma_for("MAP2") == 0.6             # was None: remember() got no gamma
     assert "gamma" in inspect.getsource(sv.FieldNavigator._toggle_lock)
+
+
+# ── #144: list the saved presets, show what each covers, choose PHE / SBS / both ──
+def test_preset_groups_split_keys_by_prefix():
+    data = {"version": 1, "channels": {"MAP2": {}, "PHE ch 3": {}, "SBS_G": {}, "SBS_T": {}, "TDP43": {}}}
+    assert sv._preset_groups(data) == (["MAP2", "PHE ch 3", "TDP43"], ["SBS_G", "SBS_T"])
+    assert sv._preset_coverage(data) == "PHE: MAP2, PHE ch 3, TDP43 · SBS: SBS_G, SBS_T"
+    assert sv._preset_coverage({"version": 1, "channels": {"MAP2": {}}}) == "PHE: MAP2 · SBS: none"
+
+
+def test_preset_names_lists_the_json_stems_sorted(monkeypatch, tmp_path):
+    monkeypatch.setattr(sv, "STYLE_PRESET_DIR", tmp_path)
+    assert sv._preset_names() == []
+    for n in ("zeta", "alpha", "map-tomm"):
+        (tmp_path / f"{n}.json").write_text("{}")
+    (tmp_path / "notes.txt").write_text("x")
+    assert sv._preset_names() == ["alpha", "map-tomm", "zeta"]
+    assert sv._preset_names(object()) == ["alpha", "map-tomm", "zeta"]   # magicgui passes the widget to a choices callable (in-image crash 2026-11-05)
+
+
+def test_scope_filter_keeps_only_the_chosen_group():
+    data = {"version": 1, "channels": {"MAP2": {"a": 1}, "SBS_G": {"b": 2}, "PHE ch 0": {"c": 3}}}
+    assert set(sv._preset_scoped(data, "PHE")["channels"]) == {"MAP2", "PHE ch 0"}
+    assert set(sv._preset_scoped(data, "SBS")["channels"]) == {"SBS_G"}
+    assert sv._preset_scoped(data, "Both") == data
+
+
+def test_loading_only_phe_does_not_report_sbs_keys_as_missing():
+    lock = sv.ChannelStyleLock()
+    data = sv._preset_scoped({"version": 1, "channels": {
+        "MAP2": {"colormap": {"name": "green"}, "contrast_limits": [1, 2], "contrast_limits_range": None, "gamma": None},
+        "SBS_G": {"colormap": {"name": "red"}, "contrast_limits": [3, 4], "contrast_limits_range": None, "gamma": None}}}, "PHE")
+    applied, skipped = lock.load(data, known={"MAP2", "SBS_G"})
+    assert (applied, skipped) == (["MAP2"], [])                 # SBS_G was not asked for, so it is not "missing"
+    assert lock.style_for("SBS_G") == (None, None)
+
+
+def test_navigator_has_the_saved_picker_and_scope_radio():
+    src = inspect.getsource(sv.FieldNavigator.__init__)
+    assert 'ComboBox(label="Saved"' in src and "choices=_preset_names" in src
+    assert 'RadioButtons(choices=["Both", "PHE", "SBS"]' in src and 'label="Load"' in src
+    assert "self._preset_pick.changed.connect(self._pick_preset)" in src
+    assert "self._preset, self._preset_pick, self._import_scope, preset_row" in src   # name box, saved list, scope, buttons
+    exp = inspect.getsource(sv.FieldNavigator._export_style)
+    imp = inspect.getsource(sv.FieldNavigator._import_style)
+    assert "_refresh_presets(" in exp and "reset_choices" in inspect.getsource(sv.FieldNavigator._refresh_presets)   # the list refreshes after an export
+    assert "_preset_scoped(" in imp and "_preset_coverage(" in exp

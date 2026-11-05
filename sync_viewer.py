@@ -37,7 +37,7 @@ import ngio
 import numpy as np
 import pyarrow.dataset as ds
 from ngio.utils import NgioFileNotFoundError
-from magicgui.widgets import CheckBox, Container, Label, LineEdit, PushButton, RadioButtons, Select
+from magicgui.widgets import CheckBox, ComboBox, Container, Label, LineEdit, PushButton, RadioButtons, Select
 
 # ── paths ──────────────────────────────────────────────────────────────────────
 # ponytail: env-overridable default instead of a config framework — YAGNI until a
@@ -742,6 +742,38 @@ def _preset_path(name: str) -> Path:
     """`<STYLE_PRESET_DIR>/<name>.json`, the name reduced to a safe file stem."""
     stem = re.sub(r"[^\w.-]+", "_", (name or "").strip()).strip("_") or "default"
     return STYLE_PRESET_DIR / f"{stem}.json"
+
+
+def _preset_names(*_) -> list:
+    """#144: the saved presets, by file stem, sorted — the `Saved` dropdown's choices.
+    magicgui calls a `choices` callable with the widget as its argument; accept and ignore it."""
+    try:
+        return sorted(p.stem for p in STYLE_PRESET_DIR.glob("*.json"))
+    except Exception:
+        return []
+
+
+def _preset_groups(data: dict) -> tuple:
+    """#144: (PHE keys, SBS keys) of a preset — `SBS_<base>` is the SBS group, the
+    marker names and `PHE ch <k>` the PHE group. Order as stored."""
+    keys = list((data or {}).get("channels") or {})
+    return [k for k in keys if not str(k).startswith("SBS_")], [k for k in keys if str(k).startswith("SBS_")]
+
+
+def _preset_coverage(data: dict) -> str:
+    """#144: one status line saying what a preset holds, e.g. `PHE: MAP2, TDP43 · SBS: none`."""
+    phe, sbs = _preset_groups(data)
+    return f"PHE: {', '.join(phe) or 'none'} · SBS: {', '.join(sbs) or 'none'}"
+
+
+def _preset_scoped(data: dict, scope: str) -> dict:
+    """#144: the preset reduced to one group (`PHE` / `SBS`), or unchanged for `Both`,
+    so a PHE preset and an SBS preset can be combined without one clearing the other."""
+    if scope not in ("PHE", "SBS"):
+        return data
+    phe, sbs = _preset_groups(data)
+    keep = set(phe if scope == "PHE" else sbs)
+    return {**data, "channels": {k: v for k, v in (data.get("channels") or {}).items() if k in keep}}
 
 
 class ChannelStyleLock:
@@ -2363,6 +2395,12 @@ class FieldNavigator(Container):
         # file dialog — the viewer runs in a container behind xpra, so a dialog
         # would browse the container's disk; a dropdown of saved names if asked.
         self._preset = LineEdit(label="Preset", tooltip="Name of the style preset to export or import")
+        # #144: the saved presets as a dropdown (refreshed after Export), what the picked one
+        # covers in the status line, and which group Import applies.
+        self._preset_pick = ComboBox(label="Saved", choices=_preset_names, nullable=True, value=None,
+                                     tooltip="Saved presets in the presets folder; picking one fills the name box")
+        self._import_scope = RadioButtons(choices=["Both", "PHE", "SBS"], value="Both", orientation="horizontal",
+                                          label="Load", tooltip="Which part of the preset Import applies")
         self._export = PushButton(text="Export style", tooltip="Save the current channel colormaps, contrast and gamma under this preset name")
         self._import = PushButton(text="Import style", tooltip="Apply the saved preset; turns Lock channel style on")
         # Whole-well mode (issues #3/#8): swap the per-field view for the
@@ -2412,6 +2450,7 @@ class FieldNavigator(Container):
         self._lock.changed.connect(self._toggle_lock)
         self._export.clicked.connect(self._export_style)
         self._import.clicked.connect(self._import_style)
+        self._preset_pick.changed.connect(self._pick_preset)
         self._show_well.changed.connect(self._toggle_well)
         self._show_tiles.changed.connect(self._toggle_tiles)
         self._gene.changed.connect(self._on_gene_text)
@@ -2430,7 +2469,7 @@ class FieldNavigator(Container):
         preset_row = Container(widgets=[self._export, self._import], layout="horizontal", labels=False)
         super().__init__(
             widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_sbs_matches, self._show_masks, self._outline,
-                     self._channels, self._show_channels, self._show_sbs_ch, self._show_phe_ch, self._lock, self._preset, preset_row, self._show_well, self._show_tiles,
+                     self._channels, self._show_channels, self._show_sbs_ch, self._show_phe_ch, self._lock, self._preset, self._preset_pick, self._import_scope, preset_row, self._show_well, self._show_tiles,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
         )
@@ -3054,7 +3093,8 @@ class FieldNavigator(Container):
         except Exception as e:
             self._status.value = f"Export failed: {e}"
             return
-        self._status.value = f"Exported {len(data['channels'])} channel styles → {path}"
+        self._status.value = f"Exported {len(data['channels'])} channel styles → {path.name} ({_preset_coverage(data)})"
+        self._refresh_presets(select=path.stem)
 
     def _import_style(self, _=None):
         """#117: load the named preset into the lock (ticking Lock first, so its
@@ -3066,7 +3106,7 @@ class FieldNavigator(Container):
             self._status.value = f"No preset {path.name}; saved: {', '.join(have) or 'none'}"
             return
         try:
-            data = json.loads(path.read_text())
+            data = _preset_scoped(json.loads(path.read_text()), self._import_scope.value)   # #144
             self._lock.value = True
             applied, skipped = self._style_lock.load(data, known=self._known_style_keys())
         except Exception as e:
@@ -3074,10 +3114,33 @@ class FieldNavigator(Container):
             return
         live = self._styled_layers()
         shown = sum(1 for m, ly in live.items() if self._style_lock.apply(ly, m))
-        msg = f"Imported {len(applied)} channel styles from {path.stem} ({shown} shown now)"
+        scope = self._import_scope.value
+        msg = f"Imported {len(applied)} {'' if scope == 'Both' else scope + ' '}channel styles from {path.stem} ({shown} shown now)"
         if skipped:
             msg += f"; not in this data: {', '.join(skipped)}"
         self._status.value = msg
+
+    def _refresh_presets(self, select=None):
+        """#144: re-read the presets folder into the Saved dropdown; keep or set the selection quietly."""
+        with contextlib.suppress(Exception):
+            self._preset_pick.changed.disconnect(self._pick_preset)
+        with contextlib.suppress(Exception):
+            self._preset_pick.reset_choices()
+            if select in self._preset_pick.choices:
+                self._preset_pick.value = select
+        with contextlib.suppress(Exception):
+            self._preset_pick.changed.connect(self._pick_preset)
+
+    def _pick_preset(self, name):
+        """#144: a pick in Saved fills the name box and says what the preset covers."""
+        if not name:
+            return
+        self._preset.value = str(name)
+        try:
+            data = json.loads(_preset_path(str(name)).read_text())
+            self._status.value = f"{name}: {_preset_coverage(data)}"
+        except Exception as e:
+            self._status.value = f"{name}: cannot read ({e})"
 
     def _phe_base_layer(self):
         """The current field's `PHE [tile N]` layer, or None (whole-well mode, not loaded)."""
