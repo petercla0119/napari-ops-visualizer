@@ -108,3 +108,17 @@ def test_outline_box_stays_available_while_sbs_masks_are_shown():
 def test_outline_sync_is_called_where_masks_appear_or_vanish():
     for fn in (sv.FieldNavigator._toggle_masks, sv.FieldNavigator._toggle_sbs, sv.FieldNavigator._apply_view):
         assert "_sync_outline_box()" in inspect.getsource(fn), fn.__name__
+# ── #161: masks are read-only; the Labels drawing overlays never draw ──────────────
+def test_style_mask_makes_the_layer_read_only_and_hides_the_drawing_overlays():
+    class _Ov:
+        def __init__(self): self.visible = True
+    class _Labels:
+        def __init__(self):
+            self.editable = True; self.opacity = 1.0; self.contour = 0; self.visible = True
+            self._overlays = {"polygon": _Ov(), "brush_stroke": _Ov(), "bounding_box": _Ov()}
+            self.events = type("E", (), {})()
+    ly = _Labels()
+    sv._style_mask(ly)
+    assert ly.editable is False
+    assert ly._overlays["polygon"].visible is False and ly._overlays["brush_stroke"].visible is False
+    assert ly._overlays["bounding_box"].visible is True               # only the two drawing overlays are touched

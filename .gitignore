@@ -20,3 +20,6 @@ __pycache__/
 
 # Sphinx build output
 docs/_build/
+
+# local symlink to the real-zarr fixture (see the test HOWTO); never commit it
+testdata
