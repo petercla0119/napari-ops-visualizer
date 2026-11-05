@@ -164,7 +164,7 @@ def test_navigator_has_the_preset_box_and_the_two_buttons_next_to_lock():
     assert 'LineEdit(label="Preset"' in src
     assert "self._export.clicked.connect(self._export_style)" in src
     assert "self._import.clicked.connect(self._import_style)" in src
-    assert "self._lock, self._preset, self._preset_pick, self._import_scope, preset_row" in src   # name box, saved list, scope, buttons under the Lock box (#144)
+    assert "self._lock, self._preset, self._preset_pick, preset_row" in src   # name box, saved list, buttons under the Lock box (#144)
 
 
 def test_import_ticks_lock_before_loading_so_the_capture_does_not_clobber_the_file():
@@ -210,30 +210,14 @@ def test_preset_names_lists_the_json_stems_sorted(monkeypatch, tmp_path):
     assert sv._preset_names(object()) == ["alpha", "map-tomm", "zeta"]   # magicgui passes the widget to a choices callable (in-image crash 2026-11-05)
 
 
-def test_scope_filter_keeps_only_the_chosen_group():
-    data = {"version": 1, "channels": {"MAP2": {"a": 1}, "SBS_G": {"b": 2}, "PHE ch 0": {"c": 3}}}
-    assert set(sv._preset_scoped(data, "PHE")["channels"]) == {"MAP2", "PHE ch 0"}
-    assert set(sv._preset_scoped(data, "SBS")["channels"]) == {"SBS_G"}
-    assert sv._preset_scoped(data, "Both") == data
-
-
-def test_loading_only_phe_does_not_report_sbs_keys_as_missing():
-    lock = sv.ChannelStyleLock()
-    data = sv._preset_scoped({"version": 1, "channels": {
-        "MAP2": {"colormap": {"name": "green"}, "contrast_limits": [1, 2], "contrast_limits_range": None, "gamma": None},
-        "SBS_G": {"colormap": {"name": "red"}, "contrast_limits": [3, 4], "contrast_limits_range": None, "gamma": None}}}, "PHE")
-    applied, skipped = lock.load(data, known={"MAP2", "SBS_G"})
-    assert (applied, skipped) == (["MAP2"], [])                 # SBS_G was not asked for, so it is not "missing"
-    assert lock.style_for("SBS_G") == (None, None)
-
-
-def test_navigator_has_the_saved_picker_and_scope_radio():
+def test_navigator_has_the_saved_picker_and_no_scope_radio():
+    # 2026-11-05 (Claire): Import applies the whole preset; the Both / PHE / SBS radio is gone
     src = inspect.getsource(sv.FieldNavigator.__init__)
     assert 'ComboBox(label="Saved"' in src and "choices=_preset_names" in src
-    assert 'RadioButtons(choices=["Both", "PHE", "SBS"]' in src and 'label="Load"' in src
+    assert 'label="Load"' not in src and "_import_scope" not in src
     assert "self._preset_pick.changed.connect(self._pick_preset)" in src
-    assert "self._preset, self._preset_pick, self._import_scope, preset_row" in src   # name box, saved list, scope, buttons
+    assert "self._preset, self._preset_pick, preset_row" in src           # name box, saved list, buttons
     exp = inspect.getsource(sv.FieldNavigator._export_style)
     imp = inspect.getsource(sv.FieldNavigator._import_style)
     assert "_refresh_presets(" in exp and "reset_choices" in inspect.getsource(sv.FieldNavigator._refresh_presets)   # the list refreshes after an export
-    assert "_preset_scoped(" in imp and "_preset_coverage(" in exp
+    assert "_preset_scoped" not in imp and "_preset_coverage(" in exp
