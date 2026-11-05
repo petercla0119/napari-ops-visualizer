@@ -29,7 +29,7 @@ def _nav(layers):
 
 
 def test_checkbox_is_renamed():
-    assert 'CheckBox(text="Show pheno masks", value=False)' in inspect.getsource(sv.FieldNavigator.__init__)
+    assert 'CheckBox(text="Show PHE masks", value=False)' in inspect.getsource(sv.FieldNavigator.__init__)
 
 
 def test_toggle_touches_only_the_phe_default_masks(monkeypatch):

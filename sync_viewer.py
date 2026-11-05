@@ -1856,6 +1856,9 @@ _HIT_ZOOM = 0.5
 # where data-sized points are sub-pixel: the lower canvas limit keeps every ring
 # >= 8 screen px, and it shrinks to a cell-sized cross once zoomed in.
 _GENE_CANVAS_SIZE_LIMITS = (8, 10000)
+# #156: the gene-query cross starts at a fixed size in both modes, not a multiple of the
+# matches point size (which follows the slider, #14); the layer-controls slider still resizes it.
+_GENE_POINT_SIZE = 20
 # Click-to-jump camera zoom in tile mode (screen px per data px): ~700 px of a
 # ~3k-px tile across a 1k-px view — the cell and its neighbours. Tune here.
 _CELL_ZOOM = 1.5
@@ -1917,7 +1920,7 @@ def _add_tile_gene_layer(viewer, gene, hits, field):
             symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
-            size=_POINT_SIZE * 2,   # #85: 4x covered the neighbouring cells; the slider adjusts
+            size=_GENE_POINT_SIZE,   # #156 (was 2x the matches size, #85); the slider adjusts
         )
         _mirror_current_style(layer)   # #60: size slider / symbol apply to the cross, as in well mode
     return int(len(sub))
@@ -1946,7 +1949,7 @@ def _add_gene_layer(viewer, gene, df, placement, canvas, on_cell=None):
             symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
-            size=_POINT_SIZE * 3,   # #85: 6x overlapped neighbouring hits at well zoom; the slider adjusts
+            size=_GENE_POINT_SIZE,   # #156 (was 3x the matches size, #85); the slider adjusts
             canvas_size_limits=_GENE_CANVAS_SIZE_LIMITS,
         )
         _attach_well_points_behaviour(viewer, layer, feats, on_cell)
@@ -2360,10 +2363,10 @@ class FieldNavigator(Container):
         self._view_events_off = False
         # #86: "pheno" — the box only drives the phenotype masks; SBS masks come
         # and go with the Show SBS cycles path.
-        self._show_masks = CheckBox(text="Show pheno masks", value=False)
+        self._show_masks = CheckBox(text="Show PHE masks", value=False)   # #152: named like the other PHE boxes
         # Outline masks (#55): contours instead of filled regions so the marker
         # signal inside each cell stays visible. Applies to masks built later too.
-        self._outline = CheckBox(text="Outline masks", value=False,
+        self._outline = CheckBox(text="Outline masks", value=False, visible=False,   # #152: shown only while masks are on screen
                                  tooltip="Draw segmentation masks as 1-px outlines instead of filled regions")
         # Channel picker (issue #7): opt-in, off by default, additive overlay of up
         # to CAP channels labelled by marker (or c{i}). ponytail: a Select (value =
@@ -2598,6 +2601,7 @@ class FieldNavigator(Container):
             self._sync_phe_matches()                 # #136/#140: the box decides for PHE matches, eye hooked
         self._sync_sbs_channels_box()
         self._sync_phe_channels_box()
+        self._sync_outline_box()                 # #152
 
     def _sync_view_radio(self):
         """Keep the radio honest when a toggle is clicked directly."""
@@ -2743,6 +2747,7 @@ class FieldNavigator(Container):
             self._sync_view_radio()              # View follows the box (PHE -> Both) ...
         if value:
             self._sync_sbs_matches()             # #150: ... and only then the matches box applies
+        self._sync_outline_box()                 # #152: SBS masks may have appeared or gone
 
     def _toggle_masks(self, value):
         """Reveal the phenotype segmentation masks: build them on first show,
@@ -2770,6 +2775,18 @@ class FieldNavigator(Container):
                 lbl_name = ly.name.split(" ")[1] if " " in ly.name else ly.name
                 if _mask_visible(lbl_name):
                     ly.visible = bool(value)
+        self._sync_outline_box()                 # #152
+
+    def _sync_outline_box(self, *_):
+        """#152: offer Outline masks only while masks are on screen — the PHE masks box
+        ticked, or SBS masks built by Show SBS cycles (they are not driven by the PHE
+        box, so they must stay outlineable). The box keeps its value while hidden."""
+        def _is_sbs_mask(name):
+            n = str(name)
+            return n.startswith("SBS ") and not n.startswith("SBS [") and not n.startswith("SBS matches")
+        sbs_masks = any(_is_sbs_mask(getattr(ly, "name", "")) for ly in self._viewer.layers)
+        with contextlib.suppress(Exception):
+            self._outline.visible = bool(getattr(self._show_masks, "value", False)) or sbs_masks
 
     def _toggle_outline(self, value):
         """Outline masks (#55): restyle every Labels layer now; _add_labels picks
