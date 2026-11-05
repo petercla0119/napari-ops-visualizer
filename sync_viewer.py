@@ -2984,13 +2984,15 @@ class FieldNavigator(Container):
                 marker = name.rsplit(" [", 1)[0]
                 with contextlib.suppress(Exception):
                     self._style_lock.remember(marker, ly.colormap, ly.contrast_limits,
-                                              getattr(ly, "contrast_limits_range", None))
+                                              getattr(ly, "contrast_limits_range", None),
+                                              getattr(ly, "gamma", None))          # #151: gamma too
         base = self._phe_base_layer()          # #91: the shown channel of the base PHE layer too
         if base is not None:
             with contextlib.suppress(Exception):
                 self._style_lock.remember(self._style_lock.base_key(self._viewer.dims.current_step[0]),
                                           base.colormap, base.contrast_limits,
-                                          getattr(base, "contrast_limits_range", None))
+                                          getattr(base, "contrast_limits_range", None),
+                                          getattr(base, "gamma", None))            # #151
 
     # ── style presets (#116 export, #117 import) ─────────────────────────────────
     def _styled_layers(self) -> dict:

@@ -176,3 +176,17 @@ def test_import_ticks_lock_before_loading_so_the_capture_does_not_clobber_the_fi
 def test_launcher_mounts_a_presets_dir():
     sh = Path(sv.__file__).with_name("run-napari-gcp.sh").read_text()
     assert "NAPARI_STYLE_PRESETS=/presets" in sh and ":/presets" in sh
+
+
+# ── #151: ticking Lock after a gamma adjustment must capture the gamma ──────────
+def test_ticking_lock_captures_the_current_gamma():
+    import inspect
+    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
+    ly = _Layer("green", (10.0, 200.0), gamma=0.6); ly.name = "MAP2 [tile 443]"
+    nav._viewer = type("V", (), {"layers": [ly], "dims": type("D", (), {"current_step": (3, 0, 0, 0, 0)})()})()
+    nav._overlay_names = ["MAP2 [tile 443]"]
+    nav._style_lock = sv.ChannelStyleLock()
+    nav._fields, nav._idx = ["443"], 0
+    nav._toggle_lock(True)
+    assert nav._style_lock.gamma_for("MAP2") == 0.6             # was None: remember() got no gamma
+    assert "gamma" in inspect.getsource(sv.FieldNavigator._toggle_lock)
