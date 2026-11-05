@@ -53,3 +53,15 @@ def test_boxes_stay_enabled_in_well_mode_and_reset_when_it_opens():
     assert "self._show_phe" not in per_field and "self._show_matches" not in per_field
     on = inspect.getsource(sv.FieldNavigator._toggle_well)
     assert "self._set_phe_checkbox_quietly(True)" in on and "self._apply_view()" in on   # #136: the matches box decides on entry
+
+
+def test_show_sbs_matches_is_disabled_in_well_mode():
+    # #168: the well view has no SBS matches layer, so the box goes grey with Show SBS
+    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
+    names = ("_jump", "_prev", "_next", "_load", "_view", "_show_sbs", "_show_sbs_matches", "_show_masks",
+             "_show_sbs_masks", "_outline", "_show_channels", "_lock", "_show_phe", "_show_matches")
+    for n in names:
+        setattr(nav, n, object())
+    per_field = nav._per_field
+    assert nav._show_sbs_matches in per_field and nav._show_sbs in per_field
+    assert nav._show_phe not in per_field and nav._show_matches not in per_field

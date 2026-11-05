@@ -2919,9 +2919,11 @@ class FieldNavigator(Container):
     @property
     def _per_field(self):
         # #94: the Channels picker stays enabled in Whole-well mode (it drives the mosaic slider there);
-        # #121: so do Show PHE and Show PHE matches (they drive the well layers there)
+        # #121: so do Show PHE and Show PHE matches (they drive the well layers there);
+        # #168: Show SBS matches has no well layer, so it goes grey with Show SBS
         return (self._jump, self._prev, self._next, self._load, self._view, self._show_sbs,
-                self._show_masks, self._show_sbs_masks, self._outline, self._show_channels, self._lock)
+                self._show_sbs_matches, self._show_masks, self._show_sbs_masks, self._outline,
+                self._show_channels, self._lock)
 
     def _set_well_checkbox_quietly(self, value):
         """Flip the Whole well box without firing _toggle_well."""
