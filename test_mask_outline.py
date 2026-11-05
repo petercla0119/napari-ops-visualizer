@@ -69,5 +69,42 @@ def test_outline_checkbox_is_wired():
     init = inspect.getsource(sv.FieldNavigator.__init__)
     assert 'CheckBox(text="Outline masks", value=False' in init
     assert "self._outline.changed.connect(self._toggle_outline)" in init
+    assert 'CheckBox(text="Outline masks", value=False, visible=False' in init   # #152: hidden until masks are on screen
     assert "self._show_masks, self._outline," in init          # sits next to Show masks in the dock
     assert "self._outline" in inspect.getsource(sv.FieldNavigator._per_field.fget)
+
+
+# ── #152: Outline masks is offered only while masks are on screen ─────────────────
+class _L:
+    def __init__(self, name): self.name, self.visible = name, True
+
+
+def _nav152(names, masks_on):
+    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
+    nav._viewer = type("V", (), {"layers": [_L(n) for n in names]})()
+    nav._show_masks = type("CB", (), {"value": masks_on})()
+    nav._outline = type("CB", (), {"value": True, "visible": True})()
+    return nav
+
+
+def test_outline_box_follows_the_phe_masks_box_and_keeps_its_value():
+    nav = _nav152(["PHE [tile 443]", "PHE matches [tile 443]"], masks_on=False)
+    nav._sync_outline_box()
+    assert nav._outline.visible is False and nav._outline.value is True      # hidden, value kept
+    nav._show_masks.value = True; nav._sync_outline_box()
+    assert nav._outline.visible is True
+
+
+def test_outline_box_stays_available_while_sbs_masks_are_shown():
+    # design point from the issue: SBS masks come with Show SBS cycles, not the PHE box — they must stay outlineable
+    nav = _nav152(["SBS [site 135]", "SBS cells [site 135]", "SBS matches [tile 443]"], masks_on=False)
+    nav._sync_outline_box()
+    assert nav._outline.visible is True
+    nav = _nav152(["SBS [site 135]", "SBS matches [tile 443]"], masks_on=False)   # stack + points only, no masks
+    nav._sync_outline_box()
+    assert nav._outline.visible is False
+
+
+def test_outline_sync_is_called_where_masks_appear_or_vanish():
+    for fn in (sv.FieldNavigator._toggle_masks, sv.FieldNavigator._toggle_sbs, sv.FieldNavigator._apply_view):
+        assert "_sync_outline_box()" in inspect.getsource(fn), fn.__name__

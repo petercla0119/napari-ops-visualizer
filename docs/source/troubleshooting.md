@@ -27,13 +27,13 @@ Two log lines are benign xpra noise and can be ignored: `ModuleNotFoundError: No
 
 **Fix.** Wait about 40 seconds and reload. If it does not return: `docker exec napari-viewer pgrep -fc sync_viewer.py` (0 means dead), save `docker logs napari-viewer` somewhere, then `bash run-napari-gcp.sh`.
 
-## The first `Show pheno masks` freezes the browser for tens of seconds
+## The first `Show PHE masks` freezes the browser for tens of seconds
 
 **Cause.** napari's label colormap is numba-compiled on the Qt main thread the first time a `Labels` layer is built. The container's site-packages are read-only, so without a writable `NUMBA_CACHE_DIR` numba cannot persist the compiled artifact and recompiles on every start, blocking the event loop so xpra stops repainting.
 
 **Fix.** Both launchers already set a persistent cache: the GCP launcher mounts `$HOME/napari-cache/numba` at `/cache/numba`, the Cheaha script exports a GPFS directory. If the freeze is back, check the mount is present (`docker inspect napari-viewer | grep numba`) and that the directory is writable. With the cache warm the first mask build is about 1.4 s.
 
-## No segmentation layers appear when `Show pheno masks` is on
+## No segmentation layers appear when `Show PHE masks` is on
 
 **Cause.** brieflow writes the label arrays but not the `labels/zarr.json` group index, so ngio's `list_labels()` returns nothing. The viewer reads the label directories directly in that case, so this should only happen on a store whose `labels/` directory is genuinely absent, or on an older viewer build.
 
