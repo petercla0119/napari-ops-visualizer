@@ -766,15 +766,6 @@ def _preset_coverage(data: dict) -> str:
     return f"PHE: {', '.join(phe) or 'none'} · SBS: {', '.join(sbs) or 'none'}"
 
 
-def _preset_scoped(data: dict, scope: str) -> dict:
-    """#144: the preset reduced to one group (`PHE` / `SBS`), or unchanged for `Both`,
-    so a PHE preset and an SBS preset can be combined without one clearing the other."""
-    if scope not in ("PHE", "SBS"):
-        return data
-    phe, sbs = _preset_groups(data)
-    keep = set(phe if scope == "PHE" else sbs)
-    return {**data, "channels": {k: v for k, v in (data.get("channels") or {}).items() if k in keep}}
-
 
 class ChannelStyleLock:
     """Per-marker colormap + contrast limits remembered while locked (issue #62). PURE.
@@ -2350,9 +2341,9 @@ class FieldNavigator(Container):
         # points without deleting the layer. Resets to checked on load.
         self._show_matches = CheckBox(text="Show PHE matches", value=False,   # #136: off by default
                                       tooltip="Show or hide the matched-cell points of this field")
-        self._show_sbs = CheckBox(text="Show SBS cycles", value=False)
+        self._show_sbs = CheckBox(text="Show SBS", value=False)   # #163: named like Show PHE (was "Show SBS")
         # #150: the SBS mirror of Show PHE matches — drives the `SBS matches [tile N]`
-        # points alone; sits directly under Show SBS cycles; respects the View radio.
+        # points alone; sits directly under Show SBS; respects the View radio.
         self._show_sbs_matches = CheckBox(text="Show SBS matches", value=False,   # off by default, like #136
                                           tooltip="Show or hide the matched-cell points of the SBS sites of this field")
         self._sbs_matches_events_off = False
@@ -2362,7 +2353,7 @@ class FieldNavigator(Container):
                                   label="View", tooltip="Show the phenotype image, the SBS cycle stack, or both")
         self._view_events_off = False
         # #86: "pheno" — the box only drives the phenotype masks; SBS masks come
-        # and go with the Show SBS cycles path.
+        # and go with the Show SBS path.
         self._show_masks = CheckBox(text="Show PHE masks", value=False)   # #152: named like the other PHE boxes
         # Outline masks (#55): contours instead of filled regions so the marker
         # signal inside each cell stays visible. Applies to masks built later too.
@@ -2398,12 +2389,11 @@ class FieldNavigator(Container):
         # file dialog — the viewer runs in a container behind xpra, so a dialog
         # would browse the container's disk; a dropdown of saved names if asked.
         self._preset = LineEdit(label="Preset", tooltip="Name of the style preset to export or import")
-        # #144: the saved presets as a dropdown (refreshed after Export), what the picked one
-        # covers in the status line, and which group Import applies.
+        # #144: the saved presets as a dropdown (refreshed after Export) and what the picked
+        # one covers in the status line. Import applies the whole preset (the Load scope
+        # radio was dropped at Claire's request, 2026-11-05).
         self._preset_pick = ComboBox(label="Saved", choices=_preset_names, nullable=True, value=None,
                                      tooltip="Saved presets in the presets folder; picking one fills the name box")
-        self._import_scope = RadioButtons(choices=["Both", "PHE", "SBS"], value="Both", orientation="horizontal",
-                                          label="Load", tooltip="Which part of the preset Import applies")
         self._export = PushButton(text="Export style", tooltip="Save the current channel colormaps, contrast and gamma under this preset name")
         self._import = PushButton(text="Import style", tooltip="Apply the saved preset; turns Lock channel style on")
         # Whole-well mode (issues #3/#8): swap the per-field view for the
@@ -2472,7 +2462,7 @@ class FieldNavigator(Container):
         preset_row = Container(widgets=[self._export, self._import], layout="horizontal", labels=False)
         super().__init__(
             widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_sbs_matches, self._show_masks, self._outline,
-                     self._channels, self._show_channels, self._show_sbs_ch, self._show_phe_ch, self._lock, self._preset, self._preset_pick, self._import_scope, preset_row, self._show_well, self._show_tiles,
+                     self._channels, self._show_channels, self._show_sbs_ch, self._show_phe_ch, self._lock, self._preset, self._preset_pick, preset_row, self._show_well, self._show_tiles,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
         )
@@ -2756,7 +2746,7 @@ class FieldNavigator(Container):
         Labels are as costly to build as images under the software backend, so
         they're skipped at load; the first switch-on builds the phenotype masks,
         afterwards it's a cheap visibility flip of the PHE default-visible set
-        (#54). SBS masks are built and shown by the Show SBS cycles path; masks
+        (#54). SBS masks are built and shown by the Show SBS path; masks
         the user showed by hand are left alone.
         """
         label_layers = [ly for ly in self._viewer.layers if type(ly).__name__ == "Labels"]
@@ -2779,7 +2769,7 @@ class FieldNavigator(Container):
 
     def _sync_outline_box(self, *_):
         """#152: offer Outline masks only while masks are on screen — the PHE masks box
-        ticked, or SBS masks built by Show SBS cycles (they are not driven by the PHE
+        ticked, or SBS masks built by Show SBS (they are not driven by the PHE
         box, so they must stay outlineable). The box keeps its value while hidden."""
         def _is_sbs_mask(name):
             n = str(name)
@@ -3123,7 +3113,7 @@ class FieldNavigator(Container):
             self._status.value = f"No preset {path.name}; saved: {', '.join(have) or 'none'}"
             return
         try:
-            data = _preset_scoped(json.loads(path.read_text()), self._import_scope.value)   # #144
+            data = json.loads(path.read_text())
             self._lock.value = True
             applied, skipped = self._style_lock.load(data, known=self._known_style_keys())
         except Exception as e:
@@ -3131,8 +3121,7 @@ class FieldNavigator(Container):
             return
         live = self._styled_layers()
         shown = sum(1 for m, ly in live.items() if self._style_lock.apply(ly, m))
-        scope = self._import_scope.value
-        msg = f"Imported {len(applied)} {'' if scope == 'Both' else scope + ' '}channel styles from {path.stem} ({shown} shown now)"
+        msg = f"Imported {len(applied)} channel styles from {path.stem} ({shown} shown now)"
         if skipped:
             msg += f"; not in this data: {', '.join(skipped)}"
         self._status.value = msg

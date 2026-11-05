@@ -1,4 +1,4 @@
-"""Show SBS cycles builds every SBS site that overlaps the PHE tile (issue #84).
+"""Show SBS builds every SBS site that overlaps the PHE tile (issue #84).
 
 A phenotype tile near a site boundary matches cells in more than one SBS site
 (tile 419 ↔ sites 150 + 151). Only the best-matched site used to be built, so
