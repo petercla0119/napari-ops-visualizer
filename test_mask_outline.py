@@ -70,7 +70,7 @@ def test_outline_checkbox_is_wired():
     assert 'CheckBox(text="Outline masks", value=False' in init
     assert "self._outline.changed.connect(self._toggle_outline)" in init
     assert 'CheckBox(text="Outline masks", value=False, visible=False' in init   # #152: hidden until masks are on screen
-    assert "self._show_masks, self._outline," in init          # sits next to Show masks in the dock
+    assert "self._show_masks, self._show_sbs_masks, self._outline," in init   # under the two masks boxes in the dock (#166)
     assert "self._outline" in inspect.getsource(sv.FieldNavigator._per_field.fget)
 
 

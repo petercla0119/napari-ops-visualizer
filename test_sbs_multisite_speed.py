@@ -97,5 +97,6 @@ def test_build_sbs_runs_inline_without_a_deferrer(monkeypatch):
 def test_load_field_and_toggle_use_build_sbs_with_the_gui_deferrer():
     assert "_build_sbs(" in inspect.getsource(sv._load_field)
     assert "_build_sbs(" in inspect.getsource(sv.FieldNavigator._toggle_sbs)
-    assert "defer=_gui_single_shot" in inspect.getsource(sv.FieldNavigator._toggle_sbs)
+    assert "defer=self._deferred" in inspect.getsource(sv.FieldNavigator._toggle_sbs)   # #166/#165: wraps _gui_single_shot, then re-syncs
+    assert "_gui_single_shot(run)" in inspect.getsource(sv.FieldNavigator._deferred)
     assert "_add_points(viewer, field, tag" in inspect.getsource(sv._load_modality) and "with_points" in inspect.getsource(sv._load_modality)

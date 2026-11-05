@@ -29,7 +29,7 @@ class _Viewer:
 def _nav(viewer, monkeypatch, masks=False):
     nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
     nav._viewer, nav._sbs, nav._fields, nav._idx, nav._containers = viewer, object(), ["443"], 0, {}
-    nav._show_masks = type("CB", (), {"value": masks})()
+    nav._show_masks = nav._show_sbs_masks = type("CB", (), {"value": masks})()   # #166: the SBS build reads the SBS masks box
     calls = []
     def fake_load(v, well, site, tag, visible=True, with_labels=False, affine=None, with_points=True, labels_visible=True):
         calls.append((site, with_labels))

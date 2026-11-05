@@ -49,4 +49,4 @@ def test_checkbox_is_wired_and_resets_on_load():
     assert "nav_row, self._view, self._show_phe," in init          # near the field-load controls, after the View radio (#88)
     assert "self._show_phe" not in inspect.getsource(sv.FieldNavigator._per_field.fget)   # #121: enabled in Whole-well mode too
     load = inspect.getsource(sv.FieldNavigator._go_load)
-    assert "self._set_phe_checkbox_quietly(True)" in load          # new field -> visible again
+    assert "self._set_phe_checkbox_quietly(self._vis_keep.get(\"PHE\", True))" in load   # #165: the box follows the base layer across Load

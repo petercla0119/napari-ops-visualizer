@@ -2198,15 +2198,22 @@ def _quiet_selection(viewer: napari.Viewer):
             sel.events.changed(added=after_set - before_set, removed=before_set - after_set)
 
 
+def _is_sbs_mask(name) -> bool:
+    """`SBS cells [site 135]` yes; the stack, the `SBS_<base>` overlays and the matches no."""
+    n = str(name)
+    return n.startswith("SBS ") and not n.startswith("SBS [") and not n.startswith("SBS matches")
+
+
 def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
                 show_sbs: bool = False, show_masks: bool = False,
-                containers: dict | None = None, defer=None):
+                containers: dict | None = None, defer=None, show_sbs_masks: bool = False):
     """Clear layers and load the phenotype view for `field`.
 
     Default view is the phenotype image + aligned SBS gene names overlaid on it.
     Heavier layers are opt-in: segmentation masks only when `show_masks`, and the
-    SBS cycle stack only when `show_sbs` — each is a per-layer Qt-widget cost the
-    default view skips (see the load-perf design note in Obsidian). `containers`,
+    SBS cycle stack only when `show_sbs` (its masks only when `show_sbs_masks`,
+    #166) — each is a per-layer Qt-widget cost the default view skips (see the
+    load-perf design note in Obsidian). `containers`,
     if given, is populated {tag: container} so the mask toggle can add labels
     later without rereading the store.
     """
@@ -2219,7 +2226,7 @@ def _load_field(viewer: napari.Viewer, sbs_well, phe_well, field: str,
         if containers is not None and c is not None:
             containers["PHE"] = c
         if show_sbs:
-            _build_sbs(viewer, sbs_well, field, _sbs_sites_for(field), show_masks, containers, defer=defer)
+            _build_sbs(viewer, sbs_well, field, _sbs_sites_for(field), show_sbs_masks, containers, defer=defer)
     with contextlib.suppress(Exception):
         viewer.dims.axis_labels = _tile_axis_labels()     # #88: name the stacked sliders
     viewer.reset_view()
@@ -2358,13 +2365,15 @@ class FieldNavigator(Container):
                                           tooltip="Show or hide the matched-cell points of the SBS sites of this field")
         self._sbs_matches_events_off = False
         self._phe_matches_events_off = False    # #140: the PHE matches eye hook is quiet during restores
+        self._sbs_masks_events_off = False      # #166: same for the SBS masks eye hooks
         # View (#88): one control for the common cases; drives the two toggles above.
         self._view = RadioButtons(choices=["PHE", "SBS", "Both"], value="PHE", orientation="horizontal",
                                   label="View", tooltip="Show the phenotype image, the SBS cycle stack, or both")
         self._view_events_off = False
-        # #86: "pheno" — the box only drives the phenotype masks; SBS masks come
-        # and go with the Show SBS path.
+        # #86: the box only drives the phenotype masks; the SBS masks have their own
+        # box since #166 (built with the SBS stack when it is ticked, else on first tick).
         self._show_masks = CheckBox(text="Show PHE masks", value=False)   # #152: named like the other PHE boxes
+        self._show_sbs_masks = CheckBox(text="Show SBS masks", value=False)   # #166
         # Outline masks (#55): contours instead of filled regions so the marker
         # signal inside each cell stays visible. Applies to masks built later too.
         self._outline = CheckBox(text="Outline masks", value=False, visible=False,   # #152: shown only while masks are on screen
@@ -2445,6 +2454,7 @@ class FieldNavigator(Container):
         self._show_sbs_matches.changed.connect(self._toggle_sbs_matches)
         self._view.changed.connect(self._set_view)
         self._show_masks.changed.connect(self._toggle_masks)
+        self._show_sbs_masks.changed.connect(self._toggle_sbs_masks)
         self._outline.changed.connect(self._toggle_outline)
         self._channels.changed.connect(self._on_channel_select)
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
@@ -2471,7 +2481,7 @@ class FieldNavigator(Container):
                              layout="horizontal", labels=False)
         preset_row = Container(widgets=[self._export, self._import], layout="horizontal", labels=False)
         super().__init__(
-            widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_sbs_matches, self._show_masks, self._outline,
+            widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_sbs_matches, self._show_masks, self._show_sbs_masks, self._outline,
                      self._channels, self._show_channels, self._show_sbs_ch, self._show_phe_ch, self._lock, self._preset, self._preset_pick, preset_row, self._show_well, self._show_tiles,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
@@ -2579,6 +2589,7 @@ class FieldNavigator(Container):
         hidden = getattr(self, "_view_hidden", set())
         self._sbs_matches_events_off = True        # #150: restoring a layer must not flip its box
         self._phe_matches_events_off = True        # #140: same for the PHE matches eye hook
+        self._sbs_masks_events_off = True          # #166
         try:
             for ly in viewer.layers:
                 name = getattr(ly, "name", "")
@@ -2594,9 +2605,11 @@ class FieldNavigator(Container):
         finally:
             self._sbs_matches_events_off = False
             self._phe_matches_events_off = False
+            self._sbs_masks_events_off = False
         self._view_hidden = hidden
         if shown["SBS"]:
             self._sync_sbs_matches()                 # #150: the box decides for SBS matches
+            self._sync_sbs_masks()                   # #166: and for the SBS masks
         if shown["PHE"]:
             self._sync_phe_matches()                 # #136/#140: the box decides for PHE matches, eye hooked
         self._sync_sbs_channels_box()
@@ -2733,20 +2746,21 @@ class FieldNavigator(Container):
             for ly in [ly for ly in list(self._viewer.layers) if ly.name.startswith("SBS ")]:
                 self._viewer.layers.remove(ly)      # rebuild the full stack, no duplicates
             field = self._fields[self._idx]
-            _build_sbs(self._viewer, self._sbs, field, _sbs_sites_for(field), self._show_masks.value,
-                       self._containers, defer=_gui_single_shot)   # #115: secondary sites after the first paint
+            _build_sbs(self._viewer, self._sbs, field, _sbs_sites_for(field), self._show_sbs_masks.value,
+                       self._containers, defer=self._deferred)   # #115: secondary sites after the first paint
         else:
-            self._sbs_matches_events_off = True
+            self._sbs_matches_events_off = self._sbs_masks_events_off = True
             try:
                 for ly in self._viewer.layers:
                     if ly.name.startswith("SBS "):
                         ly.visible = value
             finally:
-                self._sbs_matches_events_off = False
+                self._sbs_matches_events_off = self._sbs_masks_events_off = False
         with contextlib.suppress(Exception):
             self._sync_view_radio()              # View follows the box (PHE -> Both) ...
         if value:
             self._sync_sbs_matches()             # #150: ... and only then the matches box applies
+            self._sync_sbs_masks()               # #166: same for the SBS masks box
         self._sync_outline_box()                 # #152: SBS masks may have appeared or gone
 
     def _toggle_masks(self, value):
@@ -2756,8 +2770,8 @@ class FieldNavigator(Container):
         Labels are as costly to build as images under the software backend, so
         they're skipped at load; the first switch-on builds the phenotype masks,
         afterwards it's a cheap visibility flip of the PHE default-visible set
-        (#54). SBS masks are built and shown by the Show SBS path; masks
-        the user showed by hand are left alone.
+        (#54). SBS masks have their own box (#166); masks the user showed by
+        hand are left alone.
         """
         label_layers = [ly for ly in self._viewer.layers if type(ly).__name__ == "Labels"]
         if value and not label_layers:
@@ -2781,12 +2795,117 @@ class FieldNavigator(Container):
         """#152: offer Outline masks only while masks are on screen — the PHE masks box
         ticked, or SBS masks built by Show SBS (they are not driven by the PHE
         box, so they must stay outlineable). The box keeps its value while hidden."""
-        def _is_sbs_mask(name):
-            n = str(name)
-            return n.startswith("SBS ") and not n.startswith("SBS [") and not n.startswith("SBS matches")
         sbs_masks = any(_is_sbs_mask(getattr(ly, "name", "")) for ly in self._viewer.layers)
         with contextlib.suppress(Exception):
             self._outline.visible = bool(getattr(self._show_masks, "value", False)) or sbs_masks
+
+    # ── Show SBS masks (#166) ─────────────────────────────────────────────────────
+    def _sbs_mask_layers(self):
+        return [ly for ly in self._viewer.layers if _is_sbs_mask(getattr(ly, "name", ""))]
+
+    @staticmethod
+    def _mask_label(name):
+        n = str(name)
+        return n.split(" ")[1] if " " in n else n
+
+    def _toggle_sbs_masks(self, value):
+        """Show SBS masks (#166): the SBS mirror of Show PHE masks. The first tick with
+        the SBS stack on screen builds the masks of every shown site (the stack
+        builds them itself when the box is already on); afterwards it flips the
+        default-visible set (#54). With no stack on screen the box is just remembered."""
+        masks = self._sbs_mask_layers()
+        if value and not masks:
+            field = self._fields[self._idx]
+            names = {getattr(ly, "name", "") for ly in self._viewer.layers}
+            sites = [s for s in _sbs_sites_for(field) if _layer_name("SBS", s) in names]
+            if not sites:
+                return
+            with _quiet_selection(self._viewer):
+                for site in sites:
+                    try:
+                        _add_labels(self._viewer, self._sbs.get_image(site), site, "SBS",
+                                    visible=True, affine=sbs_registration(field, site))
+                    except Exception as e:
+                        print(f"SBS masks for site {site} failed: {e}")
+            with contextlib.suppress(Exception):
+                self._apply_view()                # View = PHE -> hidden; hooks the eye icons
+        else:
+            self._sbs_masks_events_off = True
+            try:
+                for ly in masks:
+                    if _mask_visible(self._mask_label(ly.name)):
+                        ly.visible = bool(value)
+            finally:
+                self._sbs_masks_events_off = False
+        self._sync_outline_box()
+
+    def _sync_sbs_masks(self, *_):
+        """Apply the box to the SBS masks (after a build or a View change back to the
+        SBS side) and hook each eye icon once so the box follows it. Under View = PHE
+        the masks stay as View left them."""
+        box = getattr(self, "_show_sbs_masks", None)
+        if box is None or getattr(getattr(self, "_view", None), "value", "Both") == "PHE":
+            return
+        self._sbs_masks_events_off = True
+        try:
+            for ly in self._sbs_mask_layers():
+                if _mask_visible(self._mask_label(ly.name)):
+                    ly.visible = bool(box.value)
+                if not getattr(ly, "_sbs_masks_hooked", False):
+                    with contextlib.suppress(Exception):
+                        ly.events.visible.connect(self._sync_sbs_masks_box)
+                        ly._sbs_masks_hooked = True
+        finally:
+            self._sbs_masks_events_off = False
+
+    def _sync_sbs_masks_box(self, *_):
+        """Eye icon -> box, without firing the handler: on while any SBS mask shows."""
+        masks = self._sbs_mask_layers()
+        if masks and not getattr(self, "_sbs_masks_events_off", False):
+            self._set_box_quietly(self._show_sbs_masks, self._toggle_sbs_masks, any(ly.visible for ly in masks))
+
+    # ── Keep visibility across Load (#165) ───────────────────────────────────────
+    @staticmethod
+    def _layer_head(name):
+        """`PHE cells [tile 443]` -> `PHE cells`: a layer's identity across fields."""
+        n = str(name)
+        return n[: n.rfind(" [")] if n.endswith("]") and " [" in n else n
+
+    def _visibility_snapshot(self):
+        """{layer head: visible} for the field on screen. A layer View hid counts as
+        visible (it comes back when View does); two layers with one head (the SBS
+        sites) count as visible if either is."""
+        hidden = getattr(self, "_view_hidden", set())
+        keep = {}
+        for ly in self._viewer.layers:
+            name = getattr(ly, "name", "")
+            head = self._layer_head(name)
+            keep[head] = keep.get(head, False) or bool(ly.visible) or name in hidden
+        return keep
+
+    def _restore_visibility(self, only=None):
+        """Give the new field's layers (or those passing `only`) the visibility their
+        namesakes had before Load; a layer with no namesake stays as built. The eye
+        hooks run, so the boxes end up agreeing with the layers."""
+        keep = getattr(self, "_vis_keep", None) or {}
+        for ly in self._viewer.layers:
+            if only is not None and not only(ly):
+                continue
+            head = self._layer_head(getattr(ly, "name", ""))
+            if head in keep and bool(ly.visible) != keep[head]:
+                ly.visible = keep[head]
+
+    def _deferred(self, fn, restore=False):
+        """#115: run a secondary-site build after the first paint, then let the View,
+        the boxes (and on Load the remembered visibility, #165) reach the late layers."""
+        def run():
+            seen = {id(ly) for ly in self._viewer.layers}
+            fn()
+            if restore:
+                self._restore_visibility(only=lambda ly: id(ly) not in seen)
+            with contextlib.suppress(Exception):
+                self._apply_view()
+        _gui_single_shot(run)
 
     def _toggle_outline(self, value):
         """Outline masks (#55): restyle every Labels layer now; _add_labels picks
@@ -2800,9 +2919,11 @@ class FieldNavigator(Container):
     @property
     def _per_field(self):
         # #94: the Channels picker stays enabled in Whole-well mode (it drives the mosaic slider there);
-        # #121: so do Show PHE and Show PHE matches (they drive the well layers there)
+        # #121: so do Show PHE and Show PHE matches (they drive the well layers there);
+        # #168: Show SBS matches has no well layer, so it goes grey with Show SBS
         return (self._jump, self._prev, self._next, self._load, self._view, self._show_sbs,
-                self._show_masks, self._outline, self._show_channels, self._lock)
+                self._show_sbs_matches, self._show_masks, self._show_sbs_masks, self._outline,
+                self._show_channels, self._lock)
 
     def _set_well_checkbox_quietly(self, value):
         """Flip the Whole well box without firing _toggle_well."""
@@ -3293,9 +3414,11 @@ class FieldNavigator(Container):
         if val in self._fields:
             self._idx = self._fields.index(val)
         self._update_status()
+        self._vis_keep = self._visibility_snapshot()   # #165: what was on screen, before the clear
         _load_field(self._viewer, self._sbs, self._phe, self._fields[self._idx],
                     show_sbs=self._show_sbs.value, show_masks=self._show_masks.value,
-                    containers=self._containers, defer=_gui_single_shot)   # #115
+                    show_sbs_masks=self._show_sbs_masks.value, containers=self._containers,
+                    defer=lambda fn: self._deferred(fn, restore=True))   # #115 / #165
         # _load_field cleared+rebuilt layers, dropping the old hover callback; re-wire it.
         if self._show_masks.value:
             self._attach_cell_identity()
@@ -3303,7 +3426,8 @@ class FieldNavigator(Container):
         self._overlay_names = []
         self._rebuild_overlay()
         self._lock_base_layer()                # #91: per-channel style on the base PHE layer
-        self._set_phe_checkbox_quietly(True)   # #69: a fresh field is visible again
+        self._restore_visibility()             # #165: the new field's layers as the old ones were
+        self._set_phe_checkbox_quietly(self._vis_keep.get("PHE", True))   # #69/#165: the box agrees with the base layer
         self._apply_view()                     # #136/#150: the matches boxes decide; View hides the other side
         self._draw_gene_rings()   # #33: an active gene query follows the field
         self._kick_well_prefetch()   # #98: once, after the first field is on screen

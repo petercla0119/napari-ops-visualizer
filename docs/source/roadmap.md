@@ -17,7 +17,7 @@ Waiting on data or a spec: [#75](https://github.com/petercla0119/napari-ops-visu
 
 The pre-docs README carried a four-item "Next" list. Status at the documented commit:
 
-- **Fix SBS axis semantics.** Done. The acquisition metadata confirmed the size-5 axis is the base channel (DAPI, G, T, A, C) and the other the cycle; the viewer shows both as labelled sliders.
+- **Fix SBS axis semantics.** Done. The acquisition metadata confirmed the size-5 axis is the base channel (DAPI, G, T, A, C) and the other the cycle; the viewer shows both as labeled sliders.
 - **Well selector in the UI.** Still open ([#92](https://github.com/petercla0119/napari-ops-visualizer/issues/92)). The well is chosen at launch with `WELL`.
 - **Barcode-call annotations per cell.** Partly done. Hover identity on the `PHE cells` mask and on whole-well points shows the barcode and gene; there is no persistent per-cell text layer. The per-cell cycle montage in [#29](https://github.com/petercla0119/napari-ops-visualizer/issues/29) is the fuller version.
 - **Package as a proper napari plugin.** Still open. The viewer is a script launched inside a purpose-built container.

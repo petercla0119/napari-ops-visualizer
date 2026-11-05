@@ -63,7 +63,7 @@ def test_toggle_builds_one_registered_stack_per_overlapping_site(monkeypatch):
     nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
     nav._viewer = type("V", (), {"layers": [_Layer("PHE [tile 419]")]})()
     nav._sbs, nav._fields, nav._idx, nav._containers = object(), ["419"], 0, {}
-    nav._show_masks = type("CB", (), {"value": False})()
+    nav._show_masks = nav._show_sbs_masks = type("CB", (), {"value": False})()   # #166: SBS masks have their own box
     calls = _recorders(monkeypatch, ["150", "151"])
     nav._toggle_sbs(True)
     assert calls == [("SBS", "150", "aff 419->150", False), ("SBS", "151", "aff 419->151", False)]
