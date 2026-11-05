@@ -2250,14 +2250,15 @@ def _warm_qt(app=None) -> bool:
 # ── widget ────────────────────────────────────────────────────────────────────
 # Field Navigator dock width in px (#45). ~260 fits the longest control row at
 # the default font; the status label wraps. Tune here.
-_DOCK_WIDTH = 260
+_DOCK_WIDTH = 260        # initial dock width (#45); the splitter can drag it either way since #141
+_DOCK_MIN_WIDTH = 180    # #141: narrowest the dock can be dragged to
 _CHANNEL_LIST_ROWS = 4   # visible rows of the channel picker before it scrolls
 _GENE_LIST_ROWS = 6      # visible rows of the gene suggestion list (#74)
 
 
 def _compact(nav, *rows):
     """Tighten the dock: small margins/spacing, wrapping status, a short channel
-    list, a capped width. Qt-level tweaks only; any failure leaves the default
+    list, a minimum width (#141: no cap — the dock splitter resizes it). Qt-level tweaks only; any failure leaves the default
     magicgui layout (enhancement, never a startup blocker)."""
     try:
         for c in (nav, *rows):
@@ -2269,7 +2270,7 @@ def _compact(nav, *rows):
             lst = w.native
             row_h = lst.sizeHintForRow(0) if lst.count() else 18
             lst.setMaximumHeight(max(row_h, 18) * rows + 6)
-        nav.native.setMaximumWidth(_DOCK_WIDTH)
+        nav.native.setMinimumWidth(_DOCK_MIN_WIDTH)   # #141: a floor, not a cap — the dock splitter does the rest
     except Exception as e:
         print(f"compact dock skipped: {e}")
 
@@ -3272,7 +3273,11 @@ if __name__ == "__main__":
                          labels=ch_labels, colors=ch_colors)
     dock = viewer.window.add_dock_widget(nav, area="right", name="Field Navigator")
     with contextlib.suppress(Exception):
-        dock.setMaximumWidth(_DOCK_WIDTH)   # #45: the canvas keeps the rest
+        # #141: resizable like the layer controls — a floor and an initial size, no cap
+        # (the old setMaximumWidth on both the widget and the dock blocked the splitter).
+        from qtpy.QtCore import Qt
+        dock.setMinimumWidth(_DOCK_MIN_WIDTH)
+        viewer.window._qt_window.resizeDocks([dock], [_DOCK_WIDTH], Qt.Horizontal)   # #45: the canvas keeps the rest
 
     # Load the first field once the event loop is running so the (empty) window
     # paints immediately instead of hanging on a pre-run() load.

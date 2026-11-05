@@ -430,7 +430,10 @@ def test_dock_is_compacted_and_capped(monkeypatch):
     assert 'layout="horizontal"' in src and src.count("Container(widgets=[") == 3   # nav, gene, preset rows (#116)
     assert 'LineEdit(label="Field"' in src and 'label="Channels"' in src
     main = Path(sv.__file__).read_text()
-    assert "dock.setMaximumWidth(_DOCK_WIDTH)" in main and sv._DOCK_WIDTH <= 300
+    # #141: the dock starts at _DOCK_WIDTH and is resizable — no maximum cap, a minimum, an initial size
+    assert "setMaximumWidth(_DOCK_WIDTH)" not in main
+    assert "resizeDocks([dock], [_DOCK_WIDTH]" in main and "dock.setMinimumWidth(_DOCK_MIN_WIDTH)" in main
+    assert 150 <= sv._DOCK_MIN_WIDTH < sv._DOCK_WIDTH <= 300
     sv._compact(object())   # no .native → prints 'compact dock skipped', no raise
 
 
@@ -439,3 +442,9 @@ def test_gcp_launcher_self_heals():
     src = (Path(__file__).parent / "run-napari-gcp.sh").read_text()
     assert "--start-child=" in src and "--exit-with-children=yes" in src
     assert "--restart unless-stopped" in src and '/bin/sh -c "$XPRA_CMD"' in src
+
+
+def test_compact_sets_a_minimum_width_not_a_maximum():
+    # #141: _compact used to cap the navigator at _DOCK_WIDTH, which blocked the dock splitter
+    src = inspect.getsource(sv._compact)
+    assert "setMaximumWidth" not in src and "setMinimumWidth(_DOCK_MIN_WIDTH)" in src
