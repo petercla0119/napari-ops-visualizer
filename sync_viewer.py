@@ -2350,9 +2350,9 @@ class FieldNavigator(Container):
         # points without deleting the layer. Resets to checked on load.
         self._show_matches = CheckBox(text="Show PHE matches", value=False,   # #136: off by default
                                       tooltip="Show or hide the matched-cell points of this field")
-        self._show_sbs = CheckBox(text="Show SBS cycles", value=False)
+        self._show_sbs = CheckBox(text="Show SBS", value=False)   # #163: named like Show PHE (was "Show SBS")
         # #150: the SBS mirror of Show PHE matches — drives the `SBS matches [tile N]`
-        # points alone; sits directly under Show SBS cycles; respects the View radio.
+        # points alone; sits directly under Show SBS; respects the View radio.
         self._show_sbs_matches = CheckBox(text="Show SBS matches", value=False,   # off by default, like #136
                                           tooltip="Show or hide the matched-cell points of the SBS sites of this field")
         self._sbs_matches_events_off = False
@@ -2362,7 +2362,7 @@ class FieldNavigator(Container):
                                   label="View", tooltip="Show the phenotype image, the SBS cycle stack, or both")
         self._view_events_off = False
         # #86: "pheno" — the box only drives the phenotype masks; SBS masks come
-        # and go with the Show SBS cycles path.
+        # and go with the Show SBS path.
         self._show_masks = CheckBox(text="Show PHE masks", value=False)   # #152: named like the other PHE boxes
         # Outline masks (#55): contours instead of filled regions so the marker
         # signal inside each cell stays visible. Applies to masks built later too.
@@ -2756,7 +2756,7 @@ class FieldNavigator(Container):
         Labels are as costly to build as images under the software backend, so
         they're skipped at load; the first switch-on builds the phenotype masks,
         afterwards it's a cheap visibility flip of the PHE default-visible set
-        (#54). SBS masks are built and shown by the Show SBS cycles path; masks
+        (#54). SBS masks are built and shown by the Show SBS path; masks
         the user showed by hand are left alone.
         """
         label_layers = [ly for ly in self._viewer.layers if type(ly).__name__ == "Labels"]
@@ -2779,7 +2779,7 @@ class FieldNavigator(Container):
 
     def _sync_outline_box(self, *_):
         """#152: offer Outline masks only while masks are on screen — the PHE masks box
-        ticked, or SBS masks built by Show SBS cycles (they are not driven by the PHE
+        ticked, or SBS masks built by Show SBS (they are not driven by the PHE
         box, so they must stay outlineable). The box keeps its value while hidden."""
         def _is_sbs_mask(name):
             n = str(name)

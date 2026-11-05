@@ -1,4 +1,4 @@
-"""Show SBS cycles must rebuild the SBS image when it is missing (issue #65).
+"""Show SBS must rebuild the SBS image when it is missing (issue #65).
 
 Deleting `SBS [site]` (and `SBS matches`) in the layer list while the SBS mask
 layers remain left `_toggle_sbs` thinking SBS was still built, because its check
@@ -75,3 +75,12 @@ def test_retick_rebuilds_when_only_the_points_layer_remains(monkeypatch):
     nav._toggle_sbs(True)
     assert calls == [("135", False)]
     assert [l.name for l in viewer.layers] == ["PHE [tile 443]", "SBS [site 135]", "SBS matches [site 135]"]
+
+
+def test_show_sbs_box_label_is_show_sbs():
+    # #163: named like Show PHE; the box owns the whole SBS side now, not only the cycle stack
+    import inspect
+    import sync_viewer as sv
+    init = inspect.getsource(sv.FieldNavigator.__init__)
+    assert 'CheckBox(text="Show SBS", value=False)' in init
+    assert 'text="Show SBS cycles"' not in init

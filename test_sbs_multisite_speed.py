@@ -1,4 +1,4 @@
-"""Cheaper multi-site Show SBS cycles (issue #115, sub-issue of #84).
+"""Cheaper multi-site Show SBS (issue #115, sub-issue of #84).
 
 Per overlapping site the viewer built an image layer and a points layer (and
 masks). Now: one `SBS matches [tile N]` points layer for every site, with each

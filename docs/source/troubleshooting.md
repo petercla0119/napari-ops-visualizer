@@ -41,7 +41,7 @@ Two log lines are benign xpra noise and can be ignored: `ModuleNotFoundError: No
 
 ## The SBS layers look shifted against the phenotype image
 
-**What the viewer does.** When `Show SBS cycles` is ticked it looks up every SBS site whose cells matched this phenotype tile in the merge table (most matches first), builds an affine from both modalities' `positions_placement.parquet` entries, and applies it to that site's image, mask and points layers. The log line `SBS site S registered onto PHE tile T: scale 3.72, shift (…) px` confirms the transform; `SBS site S shown unregistered on PHE tile T` means the placement was missing and the site is drawn untransformed, which looks like a large offset.
+**What the viewer does.** When `Show SBS` is ticked it looks up every SBS site whose cells matched this phenotype tile in the merge table (most matches first), builds an affine from both modalities' `positions_placement.parquet` entries, and applies it to that site's image, mask and points layers. The log line `SBS site S registered onto PHE tile T: scale 3.72, shift (…) px` confirms the transform; `SBS site S shown unregistered on PHE tile T` means the placement was missing and the site is drawn untransformed, which looks like a large offset.
 
 **How to tell which case you have.** Hover a nucleus in the SBS image and the matching cell in the phenotype image: a registered site is off by a few phenotype pixels (median 4 to 7 on plate 4 A/1), an unregistered one by hundreds. Check `PLACEMENT_PARQUET` points at the well's placement file and that the log has the `registered` line for the site.
 

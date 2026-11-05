@@ -2,7 +2,7 @@
 phenotype masks. Off hides the PHE default-visible masks (`PHE cells [...]` by
 default, #54) and leaves SBS label layers and hand-shown PHE masks alone; on
 shows the same set again. The first switch-on builds phenotype masks only; SBS
-masks come with the Show SBS cycles path. Fake viewer, no Qt.
+masks come with the Show SBS path. Fake viewer, no Qt.
 
 Run:
     python -m pytest -q test_show_pheno_masks.py
