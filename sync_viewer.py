@@ -2320,6 +2320,7 @@ class FieldNavigator(Container):
         self._show_sbs_matches = CheckBox(text="Show SBS matches", value=False,   # off by default, like #136
                                           tooltip="Show or hide the matched-cell points of the SBS sites of this field")
         self._sbs_matches_events_off = False
+        self._phe_matches_events_off = False    # #140: the PHE matches eye hook is quiet during restores
         # View (#88): one control for the common cases; drives the two toggles above.
         self._view = RadioButtons(choices=["PHE", "SBS", "Both"], value="PHE", orientation="horizontal",
                                   label="View", tooltip="Show the phenotype image, the SBS cycle stack, or both")
@@ -2368,7 +2369,7 @@ class FieldNavigator(Container):
         # mode — per-field widgets are disabled while it is on.
         self._show_well = CheckBox(text="Whole well", value=False)
         # #82: tile numbers over the mosaic; the box only appears while Whole well is on
-        self._show_tiles = CheckBox(text="Show PHE tile numbers", value=True, visible=False,
+        self._show_tiles = CheckBox(text="Show PHE tile numbers", value=False, visible=False,   # #137: off by default
                                     tooltip="Show or hide the PHE tile numbers on the well mosaic")
         self._well_names: list[str] = []
         # Gene query (issue #6): type a symbol → every matched cell of that gene
@@ -2534,6 +2535,7 @@ class FieldNavigator(Container):
         shown = {"PHE": view in ("PHE", "Both"), "SBS": view in ("SBS", "Both")}
         hidden = getattr(self, "_view_hidden", set())
         self._sbs_matches_events_off = True        # #150: restoring a layer must not flip its box
+        self._phe_matches_events_off = True        # #140: same for the PHE matches eye hook
         try:
             for ly in viewer.layers:
                 name = getattr(ly, "name", "")
@@ -2548,12 +2550,12 @@ class FieldNavigator(Container):
                     hidden.discard(name)
         finally:
             self._sbs_matches_events_off = False
+            self._phe_matches_events_off = False
         self._view_hidden = hidden
         if shown["SBS"]:
             self._sync_sbs_matches()                 # #150: the box decides for SBS matches
-        box = getattr(self, "_show_matches", None)
-        if shown["PHE"] and box is not None:
-            self._toggle_matches(bool(box.value))    # #136: the box decides for PHE matches
+        if shown["PHE"]:
+            self._sync_phe_matches()                 # #136/#140: the box decides for PHE matches, eye hooked
         self._sync_sbs_channels_box()
         self._sync_phe_channels_box()
 
@@ -2594,6 +2596,32 @@ class FieldNavigator(Container):
         for ly in self._viewer.layers:
             if getattr(ly, "name", "") == name:
                 ly.visible = bool(value)
+
+    # ── Show PHE matches ↔ layer sync (#140) ─────────────────────────────────────
+    def _phe_matches_layer(self):
+        name = "PHE well matches" if getattr(getattr(self, "_show_well", None), "value", False) \
+            else _layer_name("PHE", self._fields[self._idx], "matches")
+        return next((ly for ly in self._viewer.layers if getattr(ly, "name", "") == name), None)
+
+    def _sync_phe_matches(self, *_):
+        """Apply the Show PHE matches box to the layer (after a load, a well entry or
+        a View change back to the PHE side) and hook the eye icon once so the box
+        follows it. Under View = SBS the layer stays as View left it."""
+        box = getattr(self, "_show_matches", None)
+        ly = self._phe_matches_layer()
+        if box is None or ly is None or getattr(getattr(self, "_view", None), "value", "Both") == "SBS":
+            return
+        ly.visible = bool(box.value)
+        if not getattr(ly, "_phe_matches_hooked", False):
+            with contextlib.suppress(Exception):
+                ly.events.visible.connect(self._sync_phe_matches_box)
+                ly._phe_matches_hooked = True
+
+    def _sync_phe_matches_box(self, *_):
+        """Eye icon → box, without firing the handler (#140)."""
+        ly = self._phe_matches_layer()
+        if ly is not None and not getattr(self, "_phe_matches_events_off", False):
+            self._set_box_quietly(self._show_matches, self._toggle_matches, bool(ly.visible))
 
     # ── Show SBS matches (#150) ──────────────────────────────────────────────────
     def _sbs_matches_layer(self):
