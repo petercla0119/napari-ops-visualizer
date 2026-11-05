@@ -43,3 +43,16 @@ def test_no_direct_viewer_camera_access_remains():
     rest = src.replace(helper, "")
     stray = [m.group(0) for m in re.finditer(r"\b\w*viewer\.camera\b", rest)]
     assert stray == [], stray
+
+
+# ── #161: an opt-in draw trace for the swrast segfault diagnosis ──────────────────
+def test_draw_trace_is_opt_in_and_names_the_layer():
+    import inspect
+    import sync_viewer as sv
+    main = open(sv.__file__).read()
+    i = main.index("NAPARI_DRAW_TRACE")
+    block = main[i:i + 2500]
+    assert 'os.environ.get("NAPARI_DRAW_TRACE")' in main            # off unless asked for
+    assert "_vv.Visual.draw = _traced" in block                       # hooks the leaf draw, where the stack ends
+    assert "layer_to_visual" in block and "_subvisuals" in block      # resolves a node (or sub-visual) to its layer name
+    assert 'print(f"draw ' in block                                   # one line per draw, flushed, so the last one survives a segfault

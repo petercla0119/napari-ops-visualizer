@@ -3335,6 +3335,46 @@ if __name__ == "__main__":
     print(f"Channels: {ch_labels}")
 
     viewer = napari.Viewer(title="brieflow sync viewer")
+    if os.environ.get("NAPARI_DRAW_TRACE"):
+        # Diagnosis for the swrast segfaults in glDrawArrays: name the visual and its
+        # layer on every leaf draw, so the last line before "Fatal Python error" says
+        # which layer was on the GPU when it died. Chatty; diagnosis builds only.
+        try:
+            import vispy.visuals.visual as _vv
+            _orig_draw = _vv.Visual.draw
+            _qtv = viewer.window._qt_viewer
+
+            def _owner(node):
+                try:
+                    canvas = _qtv.canvas
+                    owners = {}
+                    for layer, vis in canvas.layer_to_visual.items():
+                        root = getattr(vis, "node", None)
+                        if root is not None:
+                            owners[id(root)] = layer.name
+                            for sub in getattr(root, "_subvisuals", []) or []:
+                                owners[id(sub)] = layer.name
+                    n = node
+                    for _ in range(12):
+                        if n is None:
+                            break
+                        if id(n) in owners:
+                            return owners[id(n)]
+                        n = getattr(n, "parent", None)
+                except Exception:
+                    pass
+                return "?"
+
+            def _traced(self, *a, **k):
+                try:
+                    print(f"draw {type(self).__name__:<22} <- {_owner(self)}", flush=True)
+                except Exception:
+                    pass
+                return _orig_draw(self, *a, **k)
+            _vv.Visual.draw = _traced
+            print("draw trace ON", flush=True)
+        except Exception as e:
+            print(f"draw trace off: {e}", flush=True)
     # Warm the fontconfig cache now (QApplication exists) so the deferred first
     # layer's superqt slider controls build hits a warm font path, not a cold scan.
     _warm_qt()
