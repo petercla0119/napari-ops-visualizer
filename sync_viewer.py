@@ -2452,6 +2452,34 @@ def _compact(nav, *rows):
         print(f"compact dock skipped: {e}")
 
 
+def _first(value):
+    """A Select's value is a list (even with allow_multiple=False in magicgui 0.10);
+    a ComboBox's or a test fake's is a scalar. One reader for both: the picked item or None."""
+    if isinstance(value, (list, tuple)):
+        return str(value[0]) if value else None
+    return None if value is None else str(value)
+
+
+def _set_pick(box, value):
+    """Select `value` in a Select (list value) or a ComboBox / fake (scalar value)."""
+    if value is None:
+        return
+    try:
+        box.value = [value] if isinstance(getattr(box, "value", None), (list, tuple)) else value
+    except Exception:
+        with contextlib.suppress(Exception):
+            box.value = value
+
+
+def _single_select(box, rows):
+    """#92: make a magicgui Select behave as a single-choice inline list `rows` tall.
+    magicgui 0.10 ignores allow_multiple=False for the Qt selection mode."""
+    with contextlib.suppress(Exception):
+        from qtpy.QtWidgets import QAbstractItemView
+        box.native.setSelectionMode(QAbstractItemView.SingleSelection)
+        box.native.setMaximumHeight(rows * 22 + 6)
+
+
 class FieldNavigator(Container):
     def __init__(self, viewer: napari.Viewer, sbs_well, phe_well, fields: list[str],
                  labels: list[str] | None = None, colors: list | None = None):
@@ -2509,10 +2537,15 @@ class FieldNavigator(Container):
         # after the first field (one or two listings), and the Well list again when
         # the plate changes. Go to well is an explicit button so a slip in a long
         # list does not cost a reload.
-        self._plate = ComboBox(label="Plate", choices=[(_PLATE, _PLATE)], value=_PLATE,
-                               tooltip="Plates with a phenotype aligned zarr under BRIEFLOW_OUTPUT")
-        self._well = ComboBox(label="Well", choices=[(WELL, WELL)], value=WELL,
-                              tooltip="Wells in the plate's zarr; '(no merge table)' marks a well with no matches")
+        # Inline lists, not dropdowns (2026-11-06): in the xpra browser client a combo
+        # popup stops opening once the canvas has taken focus after a load; the
+        # Channels list (a QListWidget) has never had that problem.
+        self._plate = Select(label="Plate", choices=[(_PLATE, _PLATE)], value=[_PLATE], allow_multiple=False,
+                             tooltip="Plates with a phenotype aligned zarr under BRIEFLOW_OUTPUT")
+        self._well = Select(label="Well", choices=[(WELL, WELL)], value=[WELL], allow_multiple=False,
+                            tooltip="Wells in the plate's zarr; '(no merge table)' / '(no SBS registration)' mark what is missing")
+        _single_select(self._plate, rows=4)
+        _single_select(self._well, rows=6)
         self._goto_well = PushButton(text="Go to well", tooltip="Open the selected plate and well (field 0)")
         self._pending_wells = None
         # #86: the box only drives the phenotype masks; the SBS masks have their own
@@ -2653,10 +2686,11 @@ class FieldNavigator(Container):
         Compared against the last *requested* plate, not the last landed one: moving
         the box 4 → 11 → 4 while 11 is still listing must list 4 again (2026-11-06:
         the box showed only A/1 after exactly that round trip)."""
-        if self._view_events_off or value is None or str(value) == getattr(self, "_wells_requested", None):
+        value = _first(value)                      # a Select emits [] when its choices are refilled
+        if self._view_events_off or value is None or value == getattr(self, "_wells_requested", None):
             return
         self._status.value = f"Listing wells of plate {value} …"
-        self._list_wells_async(str(value))
+        self._list_wells_async(value)
 
     def _listed_plate(self):
         return getattr(self, "_wells_plate", None)
@@ -2687,12 +2721,13 @@ class FieldNavigator(Container):
             with contextlib.suppress(Exception):
                 timer.stop()
         plate, choices, plates = got
-        shown = str(self._plate.value)
+        shown = _first(self._plate.value) or _PLATE
         self._view_events_off = True          # refilling the boxes must not re-trigger a listing
         try:
             if plates:
                 with contextlib.suppress(Exception):
-                    self._plate.choices = [(p, p) for p in plates] or [(plate, plate)]   # the user's pick stays selected
+                    self._plate.choices = [(p, p) for p in plates] or [(plate, plate)]
+                    _set_pick(self._plate, shown if shown in plates else plate)   # a Select drops its selection on refill
             if plate != shown:
                 # A late result for a plate the user has already left: drop it, and make
                 # sure the plate on screen gets its own listing (2026-11-06).
@@ -2704,7 +2739,7 @@ class FieldNavigator(Container):
                 with contextlib.suppress(Exception):
                     self._well.choices = choices
                     values = [v for _, v in choices]
-                    self._well.value = WELL if (plate == _PLATE and WELL in values) else (values[0] if values else None)
+                    _set_pick(self._well, WELL if (plate == _PLATE and WELL in values) else (values[0] if values else None))
                 self._status.value = f"Plate {plate}: {len(choices)} wells"
             else:
                 self._status.value = f"Could not list the wells of plate {plate} (see log)"
@@ -2717,7 +2752,7 @@ class FieldNavigator(Container):
         (whole-well mode, gene query, counts, prefetch), refresh the channel names,
         load field 0. The Lock channel style store is kept (Claire, 2026-11-05) so a
         tuned look follows the user within and across plates."""
-        plate, well = str(self._plate.value), str(self._well.value or "")
+        plate, well = _first(self._plate.value) or "", _first(self._well.value) or ""
         if "/" not in well:
             self._status.value = "Pick a well first"
             return

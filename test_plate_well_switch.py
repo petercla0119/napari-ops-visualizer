@@ -218,7 +218,8 @@ def test_go_to_well_that_cannot_open_changes_nothing(monkeypatch):
 
 def test_dock_wiring():
     init = inspect.getsource(sv.FieldNavigator.__init__)
-    assert 'ComboBox(label="Plate"' in init and 'ComboBox(label="Well"' in init and 'PushButton(text="Go to well"' in init
+    assert 'Select(label="Plate"' in init and 'Select(label="Well"' in init and 'PushButton(text="Go to well"' in init   # inline lists, no popups (2026-11-06)
+    assert "_single_select(self._plate, rows=4)" in init and "_single_select(self._well, rows=6)" in init
     assert "self._goto_well.clicked.connect(self._go_to_well)" in init
     assert "self._plate.changed.connect(self._on_plate_change)" in init
     assert "widgets=[self._status, self._plate, self._well, self._goto_well, self._jump," in init
@@ -268,3 +269,32 @@ def test_plates_result_fills_the_plate_list_without_moving_the_users_selection(m
     assert nav._plate.value == "1"                  # not clobbered back to 4
     assert nav._well.choices == ["A/1", "A/2", "A/3"]   # plate 4's wells not applied: the box shows 1
     assert nav.requested == ["1"]                   # and plate 1 gets listed
+
+
+# ── inline lists (2026-11-06): a Select carries a list value and emits [] on refill ──
+def test_first_reads_select_lists_and_scalars():
+    assert sv._first(["4"]) == "4" and sv._first([]) is None and sv._first("4") == "4" and sv._first(None) is None
+
+
+def test_plate_change_ignores_the_empty_emit_of_a_refill_and_reads_list_values(monkeypatch):
+    monkeypatch.setattr(sv, "_PLATE", "4"); monkeypatch.setattr(sv, "WELL", "A/1")
+    nav = _listing_nav()
+    nav._on_plate_change([])                        # magicgui emits [] when choices are reset
+    assert nav.requested == []
+    nav._on_plate_change(["11"])
+    assert nav.requested == ["11"]
+
+
+def test_wells_landed_reselects_in_list_valued_boxes(monkeypatch):
+    monkeypatch.setattr(sv, "_PLATE", "4"); monkeypatch.setattr(sv, "WELL", "A/1")
+    nav = _listing_nav()
+    nav._plate.value, nav._well.value = ["4"], ["A/1"]          # Select-style values
+    nav._pending_wells = ("4", [("A/1", "A/1"), ("B/2", "B/2")], ["1", "4"])
+    nav._wells_landed()
+    assert nav._plate.value == ["4"] and nav._well.value == ["A/1"]
+    nav._plate.value = ["1"]; nav._on_plate_change(["1"])
+    nav._pending_wells = ("1", [("A/1", "A/1"), ("A/2", "A/2")], None)
+    nav._wells_landed()
+    assert nav._well.value == ["A/1"] and nav._listed_plate() == "1"
+    nav._well.value = ["A/2"]
+    assert (sv._first(nav._plate.value), sv._first(nav._well.value)) == ("1", "A/2")
