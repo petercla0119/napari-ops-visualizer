@@ -206,3 +206,47 @@ def test_dock_wiring():
     assert "widgets=[self._status, self._plate, self._well, self._goto_well, self._jump," in init
     per_field = inspect.getsource(sv.FieldNavigator._per_field.fget)
     assert "self._plate" not in per_field and "self._well" not in per_field and "self._goto_well" not in per_field
+
+
+# ── stale listings (2026-11-06: the Well box showed only A/1 after a plate round-trip) ──
+def _listing_nav():
+    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
+    nav._plate = _Box("4", ["4", "1", "11"])
+    nav._well = _Box("A/1", ["A/1", "A/2", "A/3"])
+    nav._status = _Box("")
+    nav._view_events_off = False
+    nav._pending_wells = None
+    nav._wells_plate = "4"
+    nav.requested = []
+    nav._list_wells_async = lambda plate, plates=False: nav.requested.append(plate)
+    return nav
+
+
+def test_a_listing_for_a_plate_no_longer_selected_is_dropped_and_the_shown_plate_relisted(monkeypatch):
+    monkeypatch.setattr(sv, "_PLATE", "4"); monkeypatch.setattr(sv, "WELL", "A/1")
+    nav = _listing_nav()
+    nav._on_plate_change("11")                      # user picks 11 ...
+    assert nav.requested == ["11"]
+    nav._plate.value = "4"
+    nav._on_plate_change("4")                       # ... and goes back to 4 before 11 has landed
+    assert nav.requested == ["11", "4"]             # must relist 4: the last *landed* plate is not the point
+    nav._pending_wells = ("11", [("A/1", "A/1")], None)   # 11 lands late
+    nav._wells_landed()
+    assert nav._well.choices == ["A/1", "A/2", "A/3"]   # untouched: the box shows plate 4
+    assert nav._listed_plate() == "4"
+    nav._pending_wells = ("4", [("A/1", "A/1"), ("A/2", "A/2"), ("B/1", "B/1")], None)
+    nav._wells_landed()
+    assert [v for _, v in nav._well.choices] == ["A/1", "A/2", "B/1"] and nav._well.value == "A/1"
+
+
+def test_plates_result_fills_the_plate_list_without_moving_the_users_selection(monkeypatch):
+    monkeypatch.setattr(sv, "_PLATE", "4"); monkeypatch.setattr(sv, "WELL", "A/1")
+    nav = _listing_nav()
+    nav._plate.value = "1"                          # the user moved the box while the first listing ran
+    nav._wells_plate = None
+    nav._pending_wells = ("4", [("A/1", "A/1"), ("A/2", "A/2")], ["1", "4", "11"])
+    nav._wells_landed()
+    assert [v for _, v in nav._plate.choices] == ["1", "4", "11"]
+    assert nav._plate.value == "1"                  # not clobbered back to 4
+    assert nav._well.choices == ["A/1", "A/2", "A/3"]   # plate 4's wells not applied: the box shows 1
+    assert nav.requested == ["1"]                   # and plate 1 gets listed

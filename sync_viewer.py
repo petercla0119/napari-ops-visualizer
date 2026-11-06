@@ -2635,8 +2635,11 @@ class FieldNavigator(Container):
         self._list_wells_async(_PLATE, plates=True)
 
     def _on_plate_change(self, value):
-        """A new plate in the box: list its wells (background) and refill the Well box."""
-        if self._view_events_off or value is None or str(value) == self._listed_plate():
+        """A new plate in the box: list its wells (background) and refill the Well box.
+        Compared against the last *requested* plate, not the last landed one: moving
+        the box 4 → 11 → 4 while 11 is still listing must list 4 again (2026-11-06:
+        the box showed only A/1 after exactly that round trip)."""
+        if self._view_events_off or value is None or str(value) == getattr(self, "_wells_requested", None):
             return
         self._status.value = f"Listing wells of plate {value} …"
         self._list_wells_async(str(value))
@@ -2645,6 +2648,7 @@ class FieldNavigator(Container):
         return getattr(self, "_wells_plate", None)
 
     def _list_wells_async(self, plate, plates=False):
+        self._wells_requested = str(plate)
         def work():
             try:
                 phe_zarr = _aligned_paths(BASE, plate, IS_GCS)[0]
@@ -2669,12 +2673,18 @@ class FieldNavigator(Container):
             with contextlib.suppress(Exception):
                 timer.stop()
         plate, choices, plates = got
+        shown = str(self._plate.value)
         self._view_events_off = True          # refilling the boxes must not re-trigger a listing
         try:
             if plates:
                 with contextlib.suppress(Exception):
-                    self._plate.choices = [(p, p) for p in plates] or [(plate, plate)]
-                    self._plate.value = plate if plate in plates else self._plate.value
+                    self._plate.choices = [(p, p) for p in plates] or [(plate, plate)]   # the user's pick stays selected
+            if plate != shown:
+                # A late result for a plate the user has already left: drop it, and make
+                # sure the plate on screen gets its own listing (2026-11-06).
+                if self._listed_plate() != shown and getattr(self, "_wells_requested", None) != shown:
+                    self._list_wells_async(shown)
+                return
             if choices is not None:
                 self._wells_plate = plate
                 with contextlib.suppress(Exception):
