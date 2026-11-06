@@ -3045,8 +3045,9 @@ class FieldNavigator(Container):
                 # 2026-11-06: a well without positions_placement.parquet shows its SBS sites at
                 # native scale (the log said so, the dock did not); brieflow's positions chain
                 # writes the placement per well, so this is a data gap, not a viewer setting.
-                self._status.value = (f"SBS sites shown unregistered (native scale): no positions placement "
-                                      f"for plate {_PLATE} well {WELL}")
+                with contextlib.suppress(Exception):      # fixtures without a status line
+                    self._status.value = (f"SBS sites shown unregistered (native scale): no positions placement "
+                                          f"for plate {_PLATE} well {WELL}")
         else:
             self._sbs_matches_events_off = self._sbs_masks_events_off = True
             try:
