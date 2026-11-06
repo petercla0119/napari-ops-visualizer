@@ -137,6 +137,101 @@ WELL_IMAGE_ZARR = os.environ.get("WELL_IMAGE_ZARR", _WELL_IMG_DEFAULT)
 PLACEMENT_PARQUET = os.environ.get("PLACEMENT_PARQUET", _PLACEMENT_DEFAULT)
 # #53: phenotype channel names from the acquisition metadata when no explicit list is given.
 PHE_METADATA_PARQUET = os.environ.get("PHE_METADATA_PARQUET", _metadata_path(BASE, _PLATE, _MW_ROW, _MW_COL, IS_GCS))
+
+
+# ── plate / well switching (#92) ─────────────────────────────────────────────────
+class _WellPaths:
+    """#92: the six per-well paths from (base, plate, row, col) — the same strings the
+    startup block derives from the env, so a switch in the dock lands on exactly what a
+    relaunch with `PLATE=<plate> WELL=<row>/<col>` would open."""
+    def __init__(self, base, plate, row, col, is_gcs):
+        self.plate, self.row, self.col = str(plate), str(row), str(col)
+        self.well = f"{self.row}/{self.col}"
+        self.phe_zarr, self.sbs_zarr = _aligned_paths(base, self.plate, is_gcs)
+        self.well_image_zarr, self.placement_parquet = _well_paths(base, self.plate, self.row, self.col, is_gcs)
+        if is_gcs:
+            self.merge_parquet = f"{str(base).rstrip('/')}/merge/parquets/{self.plate}/{self.row}/{self.col}/merge_final.parquet"
+        else:
+            self.merge_parquet = str(Path(base) / "merge" / "parquets" / self.plate / self.row / self.col / "merge_final.parquet")
+        self.metadata_parquet = _metadata_path(base, self.plate, self.row, self.col, is_gcs)
+
+
+def _bind_well(paths):
+    """#92: point the module's per-well globals at `paths` and drop every per-well cache.
+    The ~70 readers of these globals read them at call time (no default-argument
+    captures), so a rebind is enough; the lru caches are keyed by path, cleared here
+    so a switch back to a well never serves another well's table. ponytail: globals
+    stay — moving every reader onto a context object is a later, mechanical PR."""
+    global WELL, _MW_ROW, _MW_COL, _PLATE, PHE_ZARR, SBS_ZARR, MERGE_PARQUET
+    global PLACEMENT_PARQUET, WELL_IMAGE_ZARR, PHE_METADATA_PARQUET
+    WELL, _MW_ROW, _MW_COL, _PLATE = paths.well, paths.row, paths.col, paths.plate
+    wrap = (lambda x: x) if IS_GCS else Path          # the startup block makes these three Paths locally
+    PHE_ZARR, SBS_ZARR, MERGE_PARQUET = wrap(paths.phe_zarr), wrap(paths.sbs_zarr), wrap(paths.merge_parquet)
+    PLACEMENT_PARQUET, WELL_IMAGE_ZARR, PHE_METADATA_PARQUET = paths.placement_parquet, paths.well_image_zarr, paths.metadata_parquet
+    for fn in (_open_well_image, _full_placement_for, _well_table, _placement_for, _canvas_for, _well_points_full):
+        with contextlib.suppress(Exception):
+            fn.cache_clear()
+    _WELL_COARSE.clear()
+
+
+def _fs_for(url):
+    """(fs, scheme-less path) for a gs:// or local URL — the pattern `_FieldWell` uses."""
+    import fsspec
+    so = {"token": "cloud"} if str(url).startswith("gs://") else {}
+    return fsspec.core.url_to_fs(str(url), **so)
+
+
+def _leaf(p) -> str:
+    return str(p).rstrip("/").split("/")[-1]
+
+
+def _discover_plates(base, fs=None) -> list[str]:
+    """#92: plate indices with a `phenotype/aligned_<N>.zarr` under `base`, numeric order."""
+    root = f"{str(base).rstrip('/')}/phenotype"
+    if fs is None:
+        fs, root = _fs_for(root)
+    out = []
+    for p in fs.ls(root):
+        name = _leaf(p)
+        if name.startswith("aligned_") and name.endswith(".zarr"):
+            n = name[len("aligned_"):-len(".zarr")]
+            if n.isdigit():
+                out.append(n)
+    return sorted(set(out), key=int)
+
+
+def _discover_wells(phe_zarr, fs=None) -> list[str]:
+    """#92: every `row/col` well in a brieflow aligned zarr (no plate metadata to read:
+    list the rows, then each row's columns), rows alphabetical, columns numeric."""
+    root = str(phe_zarr).rstrip("/")
+    if fs is None:
+        fs, root = _fs_for(root)
+    wells = []
+    for r in fs.ls(root):
+        row = _leaf(r)
+        if not (row.isalpha() and len(row) <= 2):
+            continue
+        for c in fs.ls(f"{root}/{row}"):
+            col = _leaf(c)
+            if col.isdigit():
+                wells.append(f"{row}/{col}")
+    return sorted(set(wells), key=lambda w: (w.split("/")[0], int(w.split("/")[1])))
+
+
+def _well_choices(base, plate, wells, is_gcs, fs=None) -> list:
+    """#92: (label, value) pairs for the Well box; a well without a merge table is
+    listed too (Claire, 2026-11-05) and marked, since it opens but has no matches."""
+    out = []
+    for w in wells:
+        row, col = w.split("/")
+        mp = _WellPaths(base, plate, row, col, is_gcs).merge_parquet
+        try:
+            f, path = (fs, mp) if fs is not None else _fs_for(mp)
+            has = bool(f.exists(path))
+        except Exception:
+            has = False
+        out.append((w if has else f"{w}  (no merge table)", w))
+    return out
 # #31: draw time is ~1.7 µs per point per frame on the GPU-less xpra box (pan and
 # zoom alike, colour-independent; bench_well_points.py), so the cap is a linear
 # trade. 150k = ~0.3 s per frame, judged "a little laggy but fine" in the browser
@@ -2395,6 +2490,17 @@ class FieldNavigator(Container):
         self._view = RadioButtons(choices=["PHE", "SBS", "Both"], value="PHE", orientation="horizontal",
                                   label="View", tooltip="Show the phenotype image, the SBS cycle stack, or both")
         self._view_events_off = False
+        # #92: plate / well switching without a relaunch. The boxes start with the
+        # launch selection; the lists are filled from the zarrs in the background
+        # after the first field (one or two listings), and the Well list again when
+        # the plate changes. Go to well is an explicit button so a slip in a long
+        # list does not cost a reload.
+        self._plate = ComboBox(label="Plate", choices=[(_PLATE, _PLATE)], value=_PLATE,
+                               tooltip="Plates with a phenotype aligned zarr under BRIEFLOW_OUTPUT")
+        self._well = ComboBox(label="Well", choices=[(WELL, WELL)], value=WELL,
+                              tooltip="Wells in the plate's zarr; '(no merge table)' marks a well with no matches")
+        self._goto_well = PushButton(text="Go to well", tooltip="Open the selected plate and well (field 0)")
+        self._pending_wells = None
         # #86: the box only drives the phenotype masks; the SBS masks have their own
         # box since #166 (built with the SBS stack when it is ticked, else on first tick).
         self._show_masks = CheckBox(text="Show PHE masks", value=False)   # #152: named like the other PHE boxes
@@ -2480,6 +2586,8 @@ class FieldNavigator(Container):
         self._view.changed.connect(self._set_view)
         self._show_masks.changed.connect(self._toggle_masks)
         self._show_sbs_masks.changed.connect(self._toggle_sbs_masks)
+        self._plate.changed.connect(self._on_plate_change)       # #92
+        self._goto_well.clicked.connect(self._go_to_well)        # #92
         self._outline.changed.connect(self._toggle_outline)
         self._channels.changed.connect(self._on_channel_select)
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
@@ -2506,7 +2614,7 @@ class FieldNavigator(Container):
                              layout="horizontal", labels=False)
         preset_row = Container(widgets=[self._export, self._import], layout="horizontal", labels=False)
         super().__init__(
-            widgets=[self._status, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_sbs_matches, self._show_masks, self._show_sbs_masks, self._outline,
+            widgets=[self._status, self._plate, self._well, self._goto_well, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_sbs_matches, self._show_masks, self._show_sbs_masks, self._outline,
                      self._channels, self._show_channels, self._show_sbs_ch, self._show_phe_ch, self._lock, self._preset, self._preset_pick, preset_row, self._show_well, self._show_tiles,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
@@ -2516,6 +2624,142 @@ class FieldNavigator(Container):
         # NB: the first field is loaded AFTER the event loop starts (see
         # __main__), not here — loading before napari.run() blocks the window
         # from ever painting.
+
+    # ── plate / well switching (#92) ─────────────────────────────────────────────
+    def _kick_discovery(self):
+        """List the plates and this plate's wells once, off the UI thread, after the
+        first field is on screen; the boxes fill when the listing lands."""
+        if getattr(self, "_discovered", False):
+            return
+        self._discovered = True
+        self._list_wells_async(_PLATE, plates=True)
+
+    def _on_plate_change(self, value):
+        """A new plate in the box: list its wells (background) and refill the Well box."""
+        if self._view_events_off or value is None or str(value) == self._listed_plate():
+            return
+        self._status.value = f"Listing wells of plate {value} …"
+        self._list_wells_async(str(value))
+
+    def _listed_plate(self):
+        return getattr(self, "_wells_plate", None)
+
+    def _list_wells_async(self, plate, plates=False):
+        def work():
+            try:
+                phe_zarr = _aligned_paths(BASE, plate, IS_GCS)[0]
+                wells = _discover_wells(phe_zarr)
+                choices = _well_choices(BASE, plate, wells, IS_GCS)
+                found = _discover_plates(BASE) if plates else None
+                self._pending_wells = (plate, choices, found)
+            except Exception as e:
+                self._pending_wells = (plate, None, None)
+                print(f"well listing for plate {plate} failed: {e}")
+        _start_thread(work, name=f"wells-{plate}")
+        self._wells_timer = _gui_timer(self._wells_landed, 300)
+
+    def _wells_landed(self):
+        """GUI-thread poll: apply a finished listing to the boxes, once."""
+        got = self._pending_wells
+        if got is None:
+            return
+        self._pending_wells = None
+        timer = getattr(self, "_wells_timer", None)
+        if timer is not None:
+            with contextlib.suppress(Exception):
+                timer.stop()
+        plate, choices, plates = got
+        self._view_events_off = True          # refilling the boxes must not re-trigger a listing
+        try:
+            if plates:
+                with contextlib.suppress(Exception):
+                    self._plate.choices = [(p, p) for p in plates] or [(plate, plate)]
+                    self._plate.value = plate if plate in plates else self._plate.value
+            if choices is not None:
+                self._wells_plate = plate
+                with contextlib.suppress(Exception):
+                    self._well.choices = choices
+                    values = [v for _, v in choices]
+                    self._well.value = WELL if (plate == _PLATE and WELL in values) else (values[0] if values else None)
+                self._status.value = f"Plate {plate}: {len(choices)} wells"
+            else:
+                self._status.value = f"Could not list the wells of plate {plate} (see log)"
+        finally:
+            self._view_events_off = False
+
+    def _go_to_well(self, *_):
+        """Open the selected plate and well in place of the current one (#92): reopen
+        the stores, rebind the per-well paths and caches, reset the per-well state
+        (whole-well mode, gene query, counts, prefetch), refresh the channel names,
+        load field 0. The Lock channel style store is kept (Claire, 2026-11-05) so a
+        tuned look follows the user within and across plates."""
+        plate, well = str(self._plate.value), str(self._well.value or "")
+        if "/" not in well:
+            self._status.value = "Pick a well first"
+            return
+        row, col = well.split("/")
+        self._status.value = f"Opening plate {plate} well {well} …"
+        paths = _WellPaths(BASE, plate, row, col, IS_GCS)
+        try:
+            phe = _open_well(paths.phe_zarr, well)
+            fields = _field_paths(phe)
+        except Exception as e:
+            self._status.value = f"Cannot open plate {plate} well {well}: {e}"
+            return
+        if not fields:
+            self._status.value = f"Cannot open plate {plate} well {well}: no fields"
+            return
+        try:
+            sbs = _open_well(paths.sbs_zarr, well)
+        except Exception as e:
+            print(f"SBS store unavailable for plate {plate} well {well} ({e}); SBS toggle disabled")
+            sbs = None
+        _bind_well(paths)
+        # per-well state, in the order the old well built it up
+        if self._show_well.value:                       # leave Whole-well mode without a reload
+            self._set_well_checkbox_quietly(False)
+            for w in self._per_field:
+                w.enabled = True
+            self._show_tiles.visible = False
+            self._well_names = []
+        self._clear_hits()
+        with contextlib.suppress(Exception):
+            self._gene.value = ""
+        self._genes = None
+        self._phe_counts = None
+        self._prefetched = False
+        self._sbs, self._phe, self._fields, self._idx = sbs, phe, fields, 0
+        self._containers.clear()
+        self._map = {}
+        self._refresh_channels(phe, fields[0], paths)
+        with contextlib.suppress(Exception):
+            self._jump.value = fields[0]
+        self._go_load()                                  # clears layers; the #165 snapshot carries the layout over
+        self._start_match_count_scan()
+        self._status.value = f"Loaded plate {plate} well {well}, field {fields[0]} ({len(fields)} fields)"
+
+    def _refresh_channels(self, phe, field0, paths):
+        """Channel names and colors for the new plate / well, and the picker choices.
+        A pick is kept when the marker names are unchanged, dropped (and said) when not."""
+        try:
+            n = phe.get_image(field0).get_image().get_array(mode="dask").shape[1]
+        except Exception:
+            n = len(self._ch_labels)
+        field0_url = f"{str(paths.phe_zarr).rstrip('/')}/{paths.row}/{paths.col}/{field0}"
+        try:
+            labels, colors = _channel_display(paths.phe_zarr, field0_url, n, metadata_parquet=paths.metadata_parquet)
+        except Exception as e:
+            print(f"channel display for plate {paths.plate} well {paths.well} failed ({e}); keeping the old names")
+            return
+        if list(labels) != list(self._ch_labels):
+            self._ch_labels, self._ch_colors = list(labels), list(colors)
+            with contextlib.suppress(Exception):
+                self._channels.choices = _picker_choices(self._ch_labels)
+            if self._overlay_indices:
+                self._overlay_indices = []
+                self._status.value = f"Channel names changed on plate {paths.plate}: the channel pick was cleared"
+        else:
+            self._ch_colors = list(colors)
 
     def _kick_well_prefetch(self):
         """#98: start the whole-well prefetch once the first field has loaded."""
@@ -3456,6 +3700,7 @@ class FieldNavigator(Container):
         self._apply_view()                     # #136/#150: the matches boxes decide; View hides the other side
         self._draw_gene_rings()   # #33: an active gene query follows the field
         self._kick_well_prefetch()   # #98: once, after the first field is on screen
+        self._kick_discovery()       # #92: once, the plate / well lists
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
