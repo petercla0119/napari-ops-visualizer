@@ -477,6 +477,27 @@ def _contrast_limits(data):
     return [lo, hi]
 
 
+def _contrast_windows(level, indices) -> dict:
+    """#95: the contrast windows of several channels of a (c, y, x) level from ONE
+    read. `_contrast_limits` per channel paid the full read latency once per picked
+    channel (plate 4's store has no pyramid, so each was a 20 MB channel over GCS,
+    ~0.5 s, eight in a row); one dask compute over the picked channels fetches their
+    chunks concurrently (~1 s for eight). Same result per channel: ``[lo, hi]``, or
+    ``None`` for a flat channel (napari auto-contrast). Transient memory is the
+    picked channels of that level (164 MB for 8 full-res channels on plate 4)."""
+    idx = list(dict.fromkeys(int(i) for i in indices))
+    if not idx:
+        return {}
+    block = level[idx]
+    if hasattr(block, "compute"):
+        block = block.compute()
+    out = {}
+    for k, i in enumerate(idx):
+        lo, hi = float(block[k].min()), float(block[k].max())
+        out[i] = None if hi <= lo else [lo, hi]
+    return out
+
+
 def _pyramid_arrays(container, kind=None) -> list:
     """One lazy dask array per pyramid level, finest first, shaped for the
     stacked-slider layout (#88):
@@ -954,9 +975,14 @@ def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None
     # (a single full-res overlay sat a few px off the base at coarser levels).
     levels = _pyramid_arrays(container)            # (c, y, x) per level, finest first
     multiscale = len(levels) > 1
+    picked = list(indices[:CAP])
+    styles = {i: (lock.style_for(labels[i]) if lock else (None, None)) for i in picked}
+    # #95: ONE read of the coarsest level for every channel without a locked window
+    # (as _add_store, the coarsest level is the smallest read), not one per channel.
+    windows = _contrast_windows(levels[-1], [i for i in picked if not styles[i][1]])
     names = []
-    for k, i in enumerate(indices[:CAP]):
-        locked_cmap, locked_limits = lock.style_for(labels[i]) if lock else (None, None)
+    for k, i in enumerate(picked):
+        locked_cmap, locked_limits = styles[i]
         cmap = locked_cmap or (_hex_to_colormap(colors[i], labels[i]) if colors[i] else None)
         name = _layer_name(labels[i], field, tag_kind="PHE")
         layer = viewer.add_image(
@@ -965,8 +991,7 @@ def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None
             colormap=cmap or _PALETTE[k % len(_PALETTE)],
             blending="additive",
             multiscale=multiscale,
-            # coarsest level = smallest read for the contrast window (as _add_store)
-            contrast_limits=locked_limits or _contrast_limits(levels[-1][i:i + 1]),
+            contrast_limits=locked_limits or windows.get(i),
         )
         if lock is not None:
             rng = lock.range_for(labels[i])
