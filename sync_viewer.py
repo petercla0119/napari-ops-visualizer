@@ -220,18 +220,32 @@ def _discover_wells(phe_zarr, fs=None) -> list[str]:
 
 def _well_choices(base, plate, wells, is_gcs, fs=None) -> list:
     """#92: (label, value) pairs for the Well box; a well without a merge table is
-    listed too (Claire, 2026-11-05) and marked, since it opens but has no matches."""
+    listed too (Claire, 2026-11-05) and marked, since it opens but has no matches.
+    A well without a positions placement is marked as well: its SBS sites can only
+    be shown unregistered, at native scale (run 260827 has the placement for plate
+    4 A/1 only; the brieflow positions chain writes it per well)."""
+    def exists(url):
+        try:
+            f, path = (fs, url) if fs is not None else _fs_for(url)
+            return bool(f.exists(path))
+        except Exception:
+            return False
     out = []
     for w in wells:
         row, col = w.split("/")
-        mp = _WellPaths(base, plate, row, col, is_gcs).merge_parquet
-        try:
-            f, path = (fs, mp) if fs is not None else _fs_for(mp)
-            has = bool(f.exists(path))
-        except Exception:
-            has = False
-        out.append((w if has else f"{w}  (no merge table)", w))
+        wp = _WellPaths(base, plate, row, col, is_gcs)
+        missing = [m for m, url in (("no merge table", wp.merge_parquet), ("no SBS registration", wp.placement_parquet)) if not exists(url)]
+        out.append((f"{w}  ({', '.join(missing)})" if missing else w, w))
     return out
+
+
+def _placement_available() -> bool:
+    """Whether this well's positions placement can be read (SBS→PHE registration)."""
+    try:
+        _full_placement_for(str(PLACEMENT_PARQUET))
+        return True
+    except Exception:
+        return False
 # #31: draw time is ~1.7 µs per point per frame on the GPU-less xpra box (pan and
 # zoom alike, colour-independent; bench_well_points.py), so the cap is a linear
 # trade. 150k = ~0.3 s per frame, judged "a little laggy but fine" in the browser
@@ -3027,6 +3041,12 @@ class FieldNavigator(Container):
             field = self._fields[self._idx]
             _build_sbs(self._viewer, self._sbs, field, _sbs_sites_for(field), self._show_sbs_masks.value,
                        self._containers, defer=self._deferred)   # #115: secondary sites after the first paint
+            if not _placement_available():
+                # 2026-11-06: a well without positions_placement.parquet shows its SBS sites at
+                # native scale (the log said so, the dock did not); brieflow's positions chain
+                # writes the placement per well, so this is a data gap, not a viewer setting.
+                self._status.value = (f"SBS sites shown unregistered (native scale): no positions placement "
+                                      f"for plate {_PLATE} well {WELL}")
         else:
             self._sbs_matches_events_off = self._sbs_masks_events_off = True
             try:

@@ -84,10 +84,28 @@ def test_discover_wells_lists_rows_then_columns():
     assert sv._discover_wells("bucket/run/brieflow_output/phenotype/aligned_4.zarr", fs=fs) == ["A/1", "A/2", "A/10", "B/3"]
 
 
-def test_well_choices_mark_wells_without_a_merge_table():
-    fs = _FS({}, existing={"bucket/run/brieflow_output/merge/parquets/4/A/1/merge_final.parquet"})
-    choices = sv._well_choices("bucket/run/brieflow_output", "4", ["A/1", "A/2"], True, fs=fs)
-    assert choices == [("A/1", "A/1"), ("A/2  (no merge table)", "A/2")]
+def test_well_choices_mark_wells_without_a_merge_table_or_a_placement():
+    # 2026-11-06: run 260827 has positions_placement.parquet for plate 4 A/1 only, so the SBS
+    # sites of every other well load at native scale; the list says so up front
+    fs = _FS({}, existing={"bucket/run/brieflow_output/merge/parquets/4/A/1/merge_final.parquet",
+                           "bucket/run/brieflow_output/merge/parquets/4/A/1/positions_placement.parquet",
+                           "bucket/run/brieflow_output/merge/parquets/4/A/2/merge_final.parquet"})
+    choices = sv._well_choices("bucket/run/brieflow_output", "4", ["A/1", "A/2", "A/3"], True, fs=fs)
+    assert choices == [("A/1", "A/1"), ("A/2  (no SBS registration)", "A/2"), ("A/3  (no merge table, no SBS registration)", "A/3")]
+
+
+def test_show_sbs_says_when_the_sites_are_unregistered(monkeypatch):
+    monkeypatch.setattr(sv, "_build_sbs", lambda *a, **k: None)
+    monkeypatch.setattr(sv, "_sbs_sites_for", lambda field: ["36", "49"])
+    monkeypatch.setattr(sv, "_placement_available", lambda: False)
+    monkeypatch.setattr(sv, "_PLATE", "4"); monkeypatch.setattr(sv, "WELL", "B/2")
+    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
+    nav._viewer = type("V", (), {"layers": []})()
+    nav._fields, nav._idx, nav._sbs, nav._containers = ["138"], 0, object(), {}
+    nav._show_sbs_masks, nav._status = _Box(False), _Box("")
+    nav._sync_view_radio = nav._sync_sbs_matches = nav._sync_sbs_masks = nav._sync_outline_box = lambda *a, **k: None
+    nav._toggle_sbs(True)
+    assert "no positions placement" in nav._status.value and "plate 4 well B/2" in nav._status.value
 
 
 # ── the switch ─────────────────────────────────────────────────────────────────────
