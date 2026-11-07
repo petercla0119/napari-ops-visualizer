@@ -2682,7 +2682,10 @@ class FieldNavigator(Container):
         when refilled — the Well pick snapped back to A/1 on the next layer event
         (2026-11-06). Plate / Well own their lists (filled by `_wells_landed`), so
         they are left alone; every other child resets as before."""
-        skip = (getattr(self, "_plate", None), getattr(self, "_well", None))
+        # The View radio too: its choices are static, and the refill re-emits its value, so
+        # every layer insert ran _set_view("PHE") — ticking Show PHE and unticking Show SBS
+        # (present in production since #88, masked while Load forced Show PHE on; 2026-11-06).
+        skip = (getattr(self, "_plate", None), getattr(self, "_well", None), getattr(self, "_view", None))
         for w in self:
             if w in skip or not hasattr(w, "reset_choices"):
                 continue

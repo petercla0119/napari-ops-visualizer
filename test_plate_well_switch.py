@@ -307,10 +307,11 @@ class _ResetBox(_Box):
     def reset_choices(self, *_): self.resets += 1; self.value = []
 
 
-def test_reset_choices_skips_plate_and_well_but_resets_the_rest():
+def test_reset_choices_skips_plate_well_and_view_but_resets_the_rest():
     nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
     nav._plate, nav._well, other = _ResetBox(["4"]), _ResetBox(["A/2"]), _ResetBox(["x"])
-    nav._children = [nav._plate, nav._well, other, _Box("plain")]
+    nav._view = _ResetBox("SBS")                                  # the View radio re-emits on refill -> _set_view("PHE")
+    nav._children = [nav._plate, nav._well, nav._view, other, _Box("plain")]
     nav.__iter__ = None
     sv.FieldNavigator.__iter__ = lambda self: iter(self._children)      # the Container iterates its widgets
     try:
@@ -318,6 +319,7 @@ def test_reset_choices_skips_plate_and_well_but_resets_the_rest():
     finally:
         del sv.FieldNavigator.__iter__
     assert (nav._plate.value, nav._well.value) == (["4"], ["A/2"]) and nav._plate.resets == 0 and nav._well.resets == 0
+    assert nav._view.value == "SBS" and nav._view.resets == 0
     assert other.resets == 1
 
 
