@@ -2676,6 +2676,19 @@ class FieldNavigator(Container):
         # from ever painting.
 
     # ── plate / well switching (#92) ─────────────────────────────────────────────
+    def reset_choices(self, *_):
+        """napari calls this on every layer-list event (magicgui containers in a dock):
+        each categorical child re-reads its choices, and a `Select` drops its selection
+        when refilled — the Well pick snapped back to A/1 on the next layer event
+        (2026-11-06). Plate / Well own their lists (filled by `_wells_landed`), so
+        they are left alone; every other child resets as before."""
+        skip = (getattr(self, "_plate", None), getattr(self, "_well", None))
+        for w in self:
+            if w in skip or not hasattr(w, "reset_choices"):
+                continue
+            with contextlib.suppress(Exception):
+                w.reset_choices()
+
     def _kick_discovery(self):
         """List the plates and this plate's wells once, off the UI thread, after the
         first field is on screen; the boxes fill when the listing lands."""
@@ -2739,10 +2752,12 @@ class FieldNavigator(Container):
                 return
             if choices is not None:
                 self._wells_plate = plate
+                picked = _first(self._well.value)          # the user's click wins over the launch well
                 with contextlib.suppress(Exception):
                     self._well.choices = choices
                     values = [v for _, v in choices]
-                    _set_pick(self._well, WELL if (plate == _PLATE and WELL in values) else (values[0] if values else None))
+                    keep = picked if picked in values else (WELL if (plate == _PLATE and WELL in values) else (values[0] if values else None))
+                    _set_pick(self._well, keep)
                 self._status.value = f"Plate {plate}: {len(choices)} wells"
             else:
                 self._status.value = f"Could not list the wells of plate {plate} (see log)"

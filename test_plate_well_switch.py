@@ -298,3 +298,33 @@ def test_wells_landed_reselects_in_list_valued_boxes(monkeypatch):
     assert nav._well.value == ["A/1"] and nav._listed_plate() == "1"
     nav._well.value = ["A/2"]
     assert (sv._first(nav._plate.value), sv._first(nav._well.value)) == ("1", "A/2")
+
+
+# ── napari resets every magicgui list on a layer event; Plate / Well must not lose the pick (2026-11-06) ──
+class _ResetBox(_Box):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k); self.resets = 0
+    def reset_choices(self, *_): self.resets += 1; self.value = []
+
+
+def test_reset_choices_skips_plate_and_well_but_resets_the_rest():
+    nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
+    nav._plate, nav._well, other = _ResetBox(["4"]), _ResetBox(["A/2"]), _ResetBox(["x"])
+    nav._children = [nav._plate, nav._well, other, _Box("plain")]
+    nav.__iter__ = None
+    sv.FieldNavigator.__iter__ = lambda self: iter(self._children)      # the Container iterates its widgets
+    try:
+        nav.reset_choices()
+    finally:
+        del sv.FieldNavigator.__iter__
+    assert (nav._plate.value, nav._well.value) == (["4"], ["A/2"]) and nav._plate.resets == 0 and nav._well.resets == 0
+    assert other.resets == 1
+
+
+def test_wells_landed_keeps_the_users_pick_when_it_is_still_listed(monkeypatch):
+    monkeypatch.setattr(sv, "_PLATE", "4"); monkeypatch.setattr(sv, "WELL", "A/1")
+    nav = _listing_nav()
+    nav._plate.value, nav._well.value = ["4"], ["A/2"]           # the user clicked A/2 before the (re)listing landed
+    nav._pending_wells = ("4", [("A/1", "A/1"), ("A/2", "A/2"), ("B/1", "B/1")], None)
+    nav._wells_landed()
+    assert nav._well.value == ["A/2"]
