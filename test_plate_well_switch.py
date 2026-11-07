@@ -219,7 +219,7 @@ def test_go_to_well_that_cannot_open_changes_nothing(monkeypatch):
 def test_dock_wiring():
     init = inspect.getsource(sv.FieldNavigator.__init__)
     assert 'Select(label="Plate"' in init and 'Select(label="Well"' in init and 'PushButton(text="Go to well"' in init   # inline lists, no popups (2026-11-06)
-    assert "_single_select(self._plate, rows=4)" in init and "_single_select(self._well, rows=6)" in init
+    assert "_single_select(self._plate, rows=3)" in init and "_single_select(self._well, rows=3)" in init
     assert "self._goto_well.clicked.connect(self._go_to_well)" in init
     assert "self._plate.changed.connect(self._on_plate_change)" in init
     assert "widgets=[self._status, self._plate, self._well, self._goto_well, self._jump," in init

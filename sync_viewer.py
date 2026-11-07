@@ -2545,8 +2545,8 @@ class FieldNavigator(Container):
                              tooltip="Plates with a phenotype aligned zarr under BRIEFLOW_OUTPUT")
         self._well = Select(label="Well", choices=[(WELL, WELL)], allow_multiple=False,
                             tooltip="Wells in the plate's zarr; '(no merge table)' / '(no SBS registration)' mark what is missing")
-        _single_select(self._plate, rows=4)
-        _single_select(self._well, rows=6)
+        _single_select(self._plate, rows=3)      # three visible rows each, the rest scroll (Claire, 2026-11-06)
+        _single_select(self._well, rows=3)
         _set_pick(self._plate, _PLATE)          # the constructor's value= rejects a list in magicgui 0.10.2; set after
         _set_pick(self._well, WELL)
         self._goto_well = PushButton(text="Go to well", tooltip="Open the selected plate and well (field 0)")
