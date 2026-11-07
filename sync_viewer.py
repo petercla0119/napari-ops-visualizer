@@ -2464,11 +2464,12 @@ def _set_pick(box, value):
     """Select `value` in a Select (list value) or a ComboBox / fake (scalar value)."""
     if value is None:
         return
-    try:
-        box.value = [value] if isinstance(getattr(box, "value", None), (list, tuple)) else value
-    except Exception:
-        with contextlib.suppress(Exception):
-            box.value = value
+    for candidate in ([value] if isinstance(getattr(box, "value", None), (list, tuple)) else value, value, [value]):
+        try:
+            box.value = candidate
+            return
+        except Exception:
+            continue
 
 
 def _single_select(box, rows):
@@ -2540,12 +2541,14 @@ class FieldNavigator(Container):
         # Inline lists, not dropdowns (2026-11-06): in the xpra browser client a combo
         # popup stops opening once the canvas has taken focus after a load; the
         # Channels list (a QListWidget) has never had that problem.
-        self._plate = Select(label="Plate", choices=[(_PLATE, _PLATE)], value=[_PLATE], allow_multiple=False,
+        self._plate = Select(label="Plate", choices=[(_PLATE, _PLATE)], allow_multiple=False,
                              tooltip="Plates with a phenotype aligned zarr under BRIEFLOW_OUTPUT")
-        self._well = Select(label="Well", choices=[(WELL, WELL)], value=[WELL], allow_multiple=False,
+        self._well = Select(label="Well", choices=[(WELL, WELL)], allow_multiple=False,
                             tooltip="Wells in the plate's zarr; '(no merge table)' / '(no SBS registration)' mark what is missing")
         _single_select(self._plate, rows=4)
         _single_select(self._well, rows=6)
+        _set_pick(self._plate, _PLATE)          # the constructor's value= rejects a list in magicgui 0.10.2; set after
+        _set_pick(self._well, WELL)
         self._goto_well = PushButton(text="Go to well", tooltip="Open the selected plate and well (field 0)")
         self._pending_wells = None
         # #86: the box only drives the phenotype masks; the SBS masks have their own
