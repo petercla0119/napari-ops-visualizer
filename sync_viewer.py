@@ -2429,7 +2429,7 @@ def _warm_qt(app=None) -> bool:
 # the default font; the status label wraps. Tune here.
 _DOCK_WIDTH = 260        # initial dock width (#45); the splitter can drag it either way since #141
 _DOCK_MIN_WIDTH = 180    # #141: narrowest the dock can be dragged to
-_CHANNEL_LIST_ROWS = 4   # visible rows of the channel picker before it scrolls
+_CHANNEL_LIST_ROWS = 5   # visible rows of the channel picker before it scrolls (4 -> 5, Claire 2026-11-06)
 _GENE_LIST_ROWS = 6      # visible rows of the gene suggestion list (#74)
 
 
