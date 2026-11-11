@@ -17,6 +17,15 @@ ZONE=${ZONE:-us-central1-c}
 PROJECT=${PROJECT:-uab-pmi-bdf}
 VM=${VM:-napari-viewer}
 
+# Dataset profile (datasets/<name>.env in this checkout): DATASET=big1 fills
+# BRIEFLOW_OUTPUT / PLATE / WELL / PHE_CHANNEL_LABELS for that run; variables already
+# set in the environment win, and the defaults below cover whatever is still unset
+# (so no DATASET == tdp-gws, the historical behaviour).
+if [ -n "${DATASET:-}" ]; then
+  PROFILE=$(dirname "$0")/datasets/$DATASET.env
+  [ -f "$PROFILE" ] || { echo "No dataset profile at $PROFILE"; exit 1; }
+  . "$PROFILE"
+fi
 # Bucket path the viewer derives all modalities from (gs:// => GCS mode).
 BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT:-gs://broad-brieflow-output-us-c1/260827/brieflow_output}
 # One plate knob (#11): PLATE=5 ./run-napari-gcp.sh loads phenotype/aligned_5 +
@@ -106,7 +115,7 @@ docker run -d --name "$CONTAINER" \
     "${DATA_MOUNT[@]}" \
     "$IMAGE" /bin/sh -c "$XPRA_CMD"
 
-echo "Started $CONTAINER on 127.0.0.1:${PORT}."
+echo "Started $CONTAINER on 127.0.0.1:${PORT}  (dataset ${DATASET:-default}: $BRIEFLOW_OUTPUT plate $PLATE well $WELL)."
 echo "Follow startup:  docker logs -f ${CONTAINER}"
 echo
 echo "Tunnel from your Mac (separate terminal):"

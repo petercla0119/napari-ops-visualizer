@@ -28,6 +28,7 @@ or `make -C docs html` after `pip install -r docs/requirements.txt`, then open `
 | `Dockerfile.gcp` | The GCP image: napari-xpra base + zarr/GCS stack + the viewer |
 | `run-napari-gcp.sh` | Docker launcher for the `napari-viewer` VM; owns the launch-time defaults |
 | `run-napari-dev.sh`, `napari-dev.sh` | Cheaha SLURM batch script and its one-command wrapper (secondary, see the docs) |
+| `datasets/` | Dataset profiles (`big1.env`, `tdp-gws.env`): data root, plate, well, channel names; `DATASET=<name>` makes either launcher source one |
 | `fixtures/` | Placement fixture and brieflow's reference values for plate 4 A/1 |
 | `test_*.py` | Test suite (`python -m pytest -q`, needs napari and ngio) |
 
