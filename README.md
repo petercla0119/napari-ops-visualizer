@@ -22,6 +22,7 @@ or `make -C docs html` after `pip install -r docs/requirements.txt`, then open `
 |------|---------|
 | `sync_viewer.py` | The viewer — phenotype and SBS fields, matched-cell gene overlay, masks with hover identity, channel picker, whole-well mode, gene query, Field Navigator dock |
 | `placement.py` | Vendored reader for brieflow's `positions_placement.parquet` (tile pixels → well µm) |
+| `check_dataset.py` | Preflight for a new dataset: opens one tile, one site and the merge table and reports PASS / WARN / FAIL per contract check; `PREFLIGHT=1` runs it from the GCP launcher |
 | `backfill_labels_index.py` | Writes the missing `labels/zarr.json` group index under each field (dry-run by default) |
 | `bench_well_points.py` | Benchmark for the whole-well points layer |
 | `_check.py` | Headless check of the ngio data-access path (no display needed) |

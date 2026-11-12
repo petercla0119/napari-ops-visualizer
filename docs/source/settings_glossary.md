@@ -45,5 +45,6 @@ Notes:
 | `XPRA_PORT` | `9877` | `Dockerfile.gcp`, set from `PORT` by the launcher | launcher | |
 | `XPRA_START` | `python3 -u /workspace/sync_viewer.py` | `Dockerfile.gcp`, `run-napari-gcp.sh` | launcher | |
 | `VIEWER` | `/data/user/cspeters/napari-dev/code/sync_viewer.py` | `run-napari-dev.sh` (Cheaha) | launcher | `VIEWER=napari` for bare napari |
+| `PREFLIGHT` | `0` | `run-napari-gcp.sh` | launcher | `PREFLIGHT=1` runs `check_dataset.py` in the image first and aborts on FAIL; `PREFLIGHT_TILE=443` picks the tile |
 | `DATASET` | unset | both launchers | launcher | `DATASET=big1` sources `datasets/big1.env` (next to the viewer) before the launcher's own defaults; variables already set win |
 | `PORT` | `9877` | `run-napari-dev.sh` (Cheaha; the GCP launcher already had it) | launcher | `PORT=9879` for a second viewer next to the dev box |
