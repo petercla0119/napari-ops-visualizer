@@ -1,5 +1,5 @@
 # pip constraints for Dockerfile.gcp: every package in the napari-gcp:dev image built
-# 2026-11-07 (gcp-vm @ ad09e56), from pip freeze inside it. napari itself comes from the
+# 2026-11-07 (main @ ad09e56, then named gcp-vm), from pip freeze inside it. napari itself comes from the
 # pinned base image (git 522e4f16), so its line is omitted. Regenerate when a package moves:
 #   docker run --rm --entrypoint python3 <image> -m pip freeze | grep -v ' @ '
 aiohappyeyeballs==2.7.1

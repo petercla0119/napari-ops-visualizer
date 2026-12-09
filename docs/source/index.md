@@ -9,7 +9,7 @@ Each release is one container image, `ghcr.io/petercla0119/napari-ops-visualizer
 - **In a Google Cloud bucket** → [Quickstart: GCP Compute Engine](quickstart_gce.md)
 - **On a SLURM cluster** (Cheaha, Biowulf, others) → [Quickstart: SLURM cluster](quickstart_hpc.md)
 
-Before the first launch, check that your run has what the viewer reads: [Supported brieflow outputs](supported_brieflow_outputs.md). To move between releases: [Upgrade and rollback](upgrade_rollback.md). What changed in each release: the [changelog](https://github.com/petercla0119/napari-ops-visualizer/blob/gcp-vm/CHANGELOG.md) and the [release notes](https://github.com/petercla0119/napari-ops-visualizer/releases).
+Before the first launch, check that your run has what the viewer reads: [Supported brieflow outputs](supported_brieflow_outputs.md). To move between releases: [Upgrade and rollback](upgrade_rollback.md). What changed in each release: the [changelog](https://github.com/petercla0119/napari-ops-visualizer/blob/main/CHANGELOG.md) and the [release notes](https://github.com/petercla0119/napari-ops-visualizer/releases).
 
 ```{toctree}
 :maxdepth: 2

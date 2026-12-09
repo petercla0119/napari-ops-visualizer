@@ -1,6 +1,6 @@
 # Upgrade and rollback
 
-Each release is one image tag, `ghcr.io/petercla0119/napari-ops-visualizer:vX.Y.Z`. Nothing updates by itself: you move to a newer release when you choose, and you go back by pointing at the old tag again. Read the [changelog](https://github.com/petercla0119/napari-ops-visualizer/blob/gcp-vm/CHANGELOG.md) or the [release notes](https://github.com/petercla0119/napari-ops-visualizer/releases) first.
+Each release is one image tag, `ghcr.io/petercla0119/napari-ops-visualizer:vX.Y.Z`. Nothing updates by itself: you move to a newer release when you choose, and you go back by pointing at the old tag again. Read the [changelog](https://github.com/petercla0119/napari-ops-visualizer/blob/main/CHANGELOG.md) or the [release notes](https://github.com/petercla0119/napari-ops-visualizer/releases) first.
 
 `:latest` also exists and follows the newest full release, but pin a version in your config: a relaunch then never changes what you run behind your back, and a bug report can name the release.
 
