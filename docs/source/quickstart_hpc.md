@@ -25,6 +25,8 @@ apptainer pull napari-ops-visualizer_v0.1.0.sif docker://ghcr.io/petercla0119/na
 exit
 ```
 
+If the pull stops with `mksquashfs: executable file not found`, the tool exists but `/usr/sbin` is not on `PATH` in the job: run `export PATH=$PATH:/usr/sbin` and pull again.
+
 Keep the release in the file name; it makes [upgrades and rollbacks](upgrade_rollback.md) a one-line change.
 
 ## 2. Get the launcher
@@ -87,7 +89,7 @@ It prints `PASS`, `WARN` or `FAIL` per check and exits 1 on any `FAIL`; [Support
 cd <data dir>/napari-ops && sbatch run-napari-dev.sh
 ```
 
-When the job starts, it writes `napari_dev_connect_<jobid>.txt` in `NAPARI_DIR` (and the same text at the top of the job log `napari_dev_<jobid>.log`). It names the node, the port (default `9877`, change with `PORT=<n> sbatch ...`), the release, and the tunnel to run on your laptop, for example
+When the job starts, it writes `napari_dev_connect_<jobid>.txt` in `NAPARI_DIR` (and the same text at the top of the job log `napari_dev_<jobid>.log`). It names the node, the port (default `9877`, change with `PORT=<n> sbatch ...`), and the tunnel to run on your laptop; with `VIEWER=/workspace/sync_viewer.py` it says `(version from the image)`, and the release itself appears in the job log line `napari-ops-visualizer <release>` and the window title. For example
 
 ```text
 ssh -L 9877:<node>:9877 <user>@<login host>
@@ -123,6 +125,8 @@ Use both together where the site allows it.
 - **Runtime** — Singularity 3.5.2 only: `NAPARI_MODULES=Singularity/3.5.2-GCC-5.4.0-2.26`. There is no `apptainer` command, so pull with `singularity pull ...` in step 1 (after `module load Singularity/3.5.2-GCC-5.4.0-2.26`). The release image is built without provenance or SBOM attestations so that this old Singularity can read it.
 - **Interactive job for the pull** — `srun --partition=express --cpus-per-task=4 --mem=8G --time=01:00:00 --pty bash`.
 - **Node-local image** — the launcher copies the `.sif` to `/local/$USER` on the node before starting it; reading it over GPFS made napari's start take more than ten minutes. This is automatic and falls back to the shared copy with a warning.
+- **Faster start: node-local temp** — put Singularity's per-job temp (which also holds xpra's runtime sockets) on the node too: `SINGULARITY_TMPDIR=/local/$USER/singtmp` and add `/local/$USER` to `NAPARI_BINDS`. Measured on a slow GPFS night: 4 min 24 s to the first field instead of 10 min 34 s. An `export SINGULARITY_TMPDIR=...` in `~/.bashrc` overrides the config file (environment wins), so set it in the shell or wrapper that runs `sbatch`.
+- **Pull fix** — batch jobs may lack `/usr/sbin` on `PATH`; `export PATH=$PATH:/usr/sbin` before `singularity pull`.
 - **Values** — `NAPARI_DIR=/data/user/$USER/napari-ops`, `NAPARI_BINDS=/data/user/$USER,/data/project/<group>`, `NAPARI_LOGIN_HOST=cheaha.rc.uab.edu`; the script's default partition `short` exists.
 - **Tunnel** — the printed `ssh -L 9877:<node>:9877 <user>@cheaha.rc.uab.edu` works; the jump-host form also works for `XPRA_BIND=127.0.0.1`.
 
