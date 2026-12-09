@@ -19,7 +19,7 @@ RUN python3 -m pip install --no-cache-dir \
     pandas
 
 WORKDIR /workspace
-COPY sync_viewer.py placement.py /workspace/
+COPY sync_viewer.py placement.py check_dataset.py /workspace/
 
 # The napari-xpra entrypoint runs $XPRA_START inside the Xpra session and serves
 # the browser client on $XPRA_PORT (published by run-napari-gcp.sh).

@@ -20,7 +20,7 @@ The viewer has no config file. Every knob is an environment variable, read eithe
 | `PHE_OVERLAY_CAP` | `8` | `sync_viewer.py` | tile | `PHE_OVERLAY_CAP=4` |
 | `PHE_MASKS_VISIBLE` | `cells` (`all` and `none` accepted) | `sync_viewer.py`, `run-napari-gcp.sh` | tile | `PHE_MASKS_VISIBLE=cells,nuclei` |
 | `SBS_BASE_ORDER` | `DAPI,G,T,A,C` (brieflow's default base order along the SBS stack's base axis) | `sync_viewer.py` | tile | `SBS_BASE_ORDER=DAPI,A,C,G,T` |
-| `PHE_CHANNEL_LABELS` | unset in the viewer; the GCP launcher sets `MAP2,STMN2_CE,STMN2_FL,TDP43,DAPI,TOMM20,FUS,DAPI_round2` | `sync_viewer.py`, `run-napari-gcp.sh` | both | `PHE_CHANNEL_LABELS=DAPI,GFP,RFP` |
+| `PHE_CHANNEL_LABELS` | unset in the viewer and on the VM (names come from the acquisition metadata, #53); `datasets/big1.env` sets the 16 BIG1 names | `sync_viewer.py`, `run-napari-gcp.sh` | both | `PHE_CHANNEL_LABELS=DAPI,GFP,RFP` |
 | `NUMBA_CACHE_DIR` | `/cache/numba` inside the GCP container; `/data/user/cspeters/napari-dev/.numba_cache` on Cheaha | numba, set by both launchers | both | leave as set |
 
 Notes:
@@ -45,3 +45,6 @@ Notes:
 | `XPRA_PORT` | `9877` | `Dockerfile.gcp`, set from `PORT` by the launcher | launcher | |
 | `XPRA_START` | `python3 -u /workspace/sync_viewer.py` | `Dockerfile.gcp`, `run-napari-gcp.sh` | launcher | |
 | `VIEWER` | `/data/user/cspeters/napari-dev/code/sync_viewer.py` | `run-napari-dev.sh` (Cheaha) | launcher | `VIEWER=napari` for bare napari |
+| `PREFLIGHT` | `0` | `run-napari-gcp.sh` | launcher | `PREFLIGHT=1` runs `check_dataset.py` in the image first and aborts on FAIL; `PREFLIGHT_TILE=443` picks the tile |
+| `DATASET` | unset | both launchers | launcher | `DATASET=big1` sources `datasets/big1.env` (next to the viewer) before the launcher's own defaults; variables already set win |
+| `PORT` | `9877` | `run-napari-dev.sh` (Cheaha; the GCP launcher already had it) | launcher | `PORT=9879` for a second viewer next to the dev box |

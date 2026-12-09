@@ -13,6 +13,24 @@
 # ----------------------------------------------------------------------
 DEV=/data/user/$USER/napari-dev
 DATA=/data/project/pmigroup
+# Port and viewer are knobs so a second viewer (another checkout / dataset) can run
+# next to the dev box: PORT=9879 VIEWER=.../code-big1/sync_viewer.py \
+#   sbatch --job-name=napari-big1 --output=napari_big1_%j.log run-napari-dev.sh
+# The connect file follows the job name, so the dev box's files are never touched.
+PORT=${PORT:-9877}
+VIEWER=${VIEWER:-$DEV/code/sync_viewer.py}
+# Dataset profile (datasets/<name>.env next to the viewer): BRIEFLOW_OUTPUT, PLATE,
+# WELL, PHE_CHANNEL_LABELS defaults for that run; anything already set wins.
+if [ -n "${DATASET:-}" ]; then
+  PROFILE=$(dirname "$VIEWER")/datasets/$DATASET.env
+  [ -f "$PROFILE" ] || { echo "No dataset profile at $PROFILE"; exit 1; }
+  . "$PROFILE"
+fi
+# Singularity passes the host environment through; mirror as SINGULARITYENV_ too so
+# a --cleanenv or a future image cannot drop them.
+for v in BRIEFLOW_OUTPUT PLATE WELL PHE_CHANNEL_LABELS PHE_ZARR SBS_ZARR MERGE_PARQUET; do
+  [ -n "${!v:-}" ] && export "SINGULARITYENV_$v=${!v}"
+done
 
 export SINGULARITY_CACHEDIR=/data/user/$USER/.singularity/cache
 export SINGULARITY_TMPDIR=/data/user/$USER/.singularity/tmp
@@ -48,31 +66,30 @@ else
 fi
 
 NODE=$(hostname)
-CONNECT_FILE=$DEV/napari_dev_connect_${SLURM_JOB_ID}.txt
+CONNECT_FILE=$DEV/${SLURM_JOB_NAME//-/_}_connect_${SLURM_JOB_ID}.txt   # napari_dev_connect_<id> for the dev box
 cat > "$CONNECT_FILE" << EOF
 ============================================================
- napari DEV on node: $NODE   (job $SLURM_JOB_ID)   port 9877
+ napari ${SLURM_JOB_NAME} on node: $NODE   (job $SLURM_JOB_ID)   port $PORT   dataset ${DATASET:-default}
 
  STEP 1 - On your LAPTOP:
-   ssh -L 9877:${NODE}:9877 ${USER}@cheaha.rc.uab.edu
+   ssh -L ${PORT}:${NODE}:${PORT} ${USER}@cheaha.rc.uab.edu
  Jump-host form if that refuses:
-   ssh -L 9877:localhost:9877 -J cheaha ${USER}@${NODE}
+   ssh -L ${PORT}:localhost:${PORT} -J cheaha ${USER}@${NODE}
 
  STEP 2 - Open in Chrome:
-   http://localhost:9877
+   http://localhost:${PORT}
 
  To stop:  scancel $SLURM_JOB_ID
 ============================================================
 EOF
 cat "$CONNECT_FILE"
 
-# What to launch inside xpra. Default: the sync viewer. Set VIEWER=napari for a
-# bare napari, or point VIEWER at another script.
-VIEWER=${VIEWER:-$DEV/code/sync_viewer.py}
+# What to launch inside xpra. Default: the sync viewer (VIEWER, set above). Set
+# VIEWER=napari for a bare napari, or point VIEWER at another script.
 if [ "$VIEWER" = "napari" ]; then
   CMD="python3 -u -m napari"
 else
   CMD="python3 -u $VIEWER"
 fi
 
-singularity exec   -B /data/user/$USER:/data/user/$USER   -B $DATA:$DATA   $SIF   xpra start     --bind-tcp=0.0.0.0:9877     --html=on     --exit-with-client=no     --exit-with-children=no     --daemon=no     --resize-display=no     --dpi=96     --start="$CMD"
+singularity exec   -B /data/user/$USER:/data/user/$USER   -B $DATA:$DATA   $SIF   xpra start     --bind-tcp=0.0.0.0:$PORT     --html=on     --exit-with-client=no     --exit-with-children=no     --daemon=no     --resize-display=no     --dpi=96     --start="$CMD"

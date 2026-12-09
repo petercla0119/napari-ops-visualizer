@@ -17,6 +17,15 @@ ZONE=${ZONE:-us-central1-c}
 PROJECT=${PROJECT:-uab-pmi-bdf}
 VM=${VM:-napari-viewer}
 
+# Dataset profile (datasets/<name>.env in this checkout): DATASET=big1 fills
+# BRIEFLOW_OUTPUT / PLATE / WELL / PHE_CHANNEL_LABELS for that run; variables already
+# set in the environment win, and the defaults below cover whatever is still unset
+# (so no DATASET == tdp-gws, the historical behavior).
+if [ -n "${DATASET:-}" ]; then
+  PROFILE=$(dirname "$0")/datasets/$DATASET.env
+  [ -f "$PROFILE" ] || { echo "No dataset profile at $PROFILE"; exit 1; }
+  . "$PROFILE"
+fi
 # Bucket path the viewer derives all modalities from (gs:// => GCS mode).
 BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT:-gs://broad-brieflow-output-us-c1/260827/brieflow_output}
 # One plate knob (#11): PLATE=5 ./run-napari-gcp.sh loads phenotype/aligned_5 +
@@ -83,6 +92,19 @@ esac
 # inside the container). ONE line: a newline inside the string splits the command.
 XPRA_CMD='echo "Launching napari on Xpra (self-healing). Connect via http://localhost:$XPRA_PORT"; exec xpra start --bind-tcp=0.0.0.0:$XPRA_PORT --html=on --start-child="$XPRA_START" --exit-with-children=yes --exit-with-client="$XPRA_EXIT_WITH_CLIENT" --daemon=no --xvfb="/usr/bin/Xvfb +extension Composite -screen 0 $XPRA_XVFB_SCREEN -nolisten tcp -noreset" --pulseaudio=no --notifications=no --bell=no $DISPLAY'
 
+# Preflight (PREFLIGHT=1): run check_dataset.py inside the image against the resolved
+# dataset before touching the running container; a FAIL aborts the launch, WARNs print.
+# Same env as the viewer gets below; reads one tile, one site and the merge table.
+if [ "${PREFLIGHT:-0}" = "1" ]; then
+  echo "Preflight: checking $BRIEFLOW_OUTPUT plate $PLATE well $WELL ..."
+  docker run --rm --entrypoint python3 \
+      -e "BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT}" -e "PLATE=${PLATE}" -e "WELL=${WELL}" \
+      -e "PHE_ZARR=${PHE_ZARR}" -e "SBS_ZARR=${SBS_ZARR}" -e "MERGE_PARQUET=${MERGE_PARQUET}" \
+      -e "PHE_CHANNEL_LABELS=${PHE_CHANNEL_LABELS}" "${DATA_MOUNT[@]}" \
+      "$IMAGE" -u /workspace/check_dataset.py ${PREFLIGHT_TILE:+--tile "$PREFLIGHT_TILE"} \
+    || { echo "Preflight FAILED; container not started (set PREFLIGHT=0 to skip)"; exit 2; }
+fi
+
 docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 docker run -d --name "$CONTAINER" \
     --restart unless-stopped \
@@ -106,7 +128,7 @@ docker run -d --name "$CONTAINER" \
     "${DATA_MOUNT[@]}" \
     "$IMAGE" /bin/sh -c "$XPRA_CMD"
 
-echo "Started $CONTAINER on 127.0.0.1:${PORT}."
+echo "Started $CONTAINER on 127.0.0.1:${PORT}  (dataset ${DATASET:-default}: $BRIEFLOW_OUTPUT plate $PLATE well $WELL)."
 echo "Follow startup:  docker logs -f ${CONTAINER}"
 echo
 echo "Tunnel from your Mac (separate terminal):"
