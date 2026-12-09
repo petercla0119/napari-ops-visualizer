@@ -9,6 +9,7 @@ Run:
 """
 import inspect
 
+import dask.array as da
 import numpy as np
 
 import sync_viewer as sv
@@ -28,7 +29,7 @@ class _Container:
     def list_labels(self): return ["cells", "identified_cytoplasms", "nuclei"]
     def get_label(self, name):
         arr = np.zeros((1, 1, 1, 4, 4), "uint32")
-        return type("L", (), {"get_array": lambda self: arr})()
+        return type("L", (), {"get_array": lambda self, mode="numpy": arr if mode == "numpy" else da.from_array(arr)})()
 
 
 def _vis(v): return {ly.name.split(" ")[1]: ly.visible for ly in v.layers}
@@ -80,3 +81,34 @@ def test_env_is_read_and_forwarded():
     assert 'MASKS_VISIBLE = _parse_masks_visible(os.environ.get("PHE_MASKS_VISIBLE"))' in src
     launcher = open("run-napari-gcp.sh").read()
     assert "PHE_MASKS_VISIBLE" in launcher
+
+
+def test_only_masks_that_start_visible_are_read(monkeypatch):
+    """#208: a hidden mask is handed to napari as a lazy dask array (read when first
+    shown); a visible one is read now, as before. Same pixels either way."""
+    monkeypatch.setattr(sv, "MASKS_VISIBLE", {"cells"})
+    datas = {}
+
+    class _V(_Viewer):
+        def add_labels(self, data, **kw):
+            datas[kw["name"].split(" ")[1]] = data
+            return super().add_labels(data, **kw)
+    sv._add_labels(_V(), _Container(), "443", "PHE")
+    assert isinstance(datas["cells"], np.ndarray)
+    assert all(isinstance(datas[n], da.Array) for n in ("identified_cytoplasms", "nuclei"))
+    assert all(d.shape == (4, 4) for d in datas.values())
+    datas.clear()
+    sv._add_labels(_V(), _Container(), "443", "SBS", visible=False)      # a secondary SBS site: all hidden
+    assert all(isinstance(d, da.Array) for d in datas.values())
+
+
+def test_fallback_reader_is_lazy_for_hidden_masks(tmp_path, monkeypatch):
+    """#1 fallback (no labels/zarr.json): the same rule through _read_label_direct."""
+    import zarr
+    root = tmp_path / "labels"
+    for name in ("cells", "nuclei"):
+        z = zarr.create_array(str(root / name / "0"), shape=(1, 1, 1, 4, 4), dtype="uint32", chunks=(1, 1, 1, 4, 4))
+        z[:] = 7
+    assert isinstance(sv._read_label_direct(str(root), "cells"), np.ndarray)
+    lazy = sv._read_label_direct(str(root), "nuclei", lazy=True)
+    assert isinstance(lazy, da.Array) and lazy.shape == (4, 4) and int(lazy.compute()[0, 0]) == 7

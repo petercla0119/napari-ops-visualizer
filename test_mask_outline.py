@@ -9,6 +9,7 @@ Run:
 """
 import inspect
 
+import dask.array as da
 import numpy as np
 
 import sync_viewer as sv
@@ -35,7 +36,7 @@ class _Container:
     def list_labels(self): return ["cells", "nuclei"]
     def get_label(self, name):
         arr = np.zeros((1, 1, 1, 4, 4), "uint32")
-        return type("L", (), {"get_array": lambda self: arr})()
+        return type("L", (), {"get_array": lambda self, mode="numpy": arr if mode == "numpy" else da.from_array(arr)})()
 
 
 def _masks(viewer): return [ly for ly in viewer.layers if type(ly).__name__ == "Labels"]
