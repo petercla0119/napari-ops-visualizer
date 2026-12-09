@@ -306,3 +306,18 @@ def test_add_store_real_zarr_is_lazy_with_contrast():
     assert layer.data.shape[1:3] == (1, 1)
     cl = layer.contrast_limits
     assert cl is None or (cl[0] < cl[1])             # a usable window (or auto)
+
+
+# ── #214: the startup heap is frozen before the first field ──────────────────
+def test_freeze_heap_freezes_and_main_calls_it_before_the_first_load():
+    import gc
+    import inspect
+    gc.unfreeze()
+    try:
+        sv._freeze_heap()
+        assert gc.get_freeze_count() > 0
+    finally:
+        gc.unfreeze()
+    main = inspect.getsource(sv).split('if __name__ == "__main__":', 1)[1]
+    assert main.index("_freeze_heap()") < main.index("napari.run()")     # before the event loop and the first load
+    assert main.index("FieldNavigator(") < main.index("_freeze_heap()")   # after the viewer and the dock exist
