@@ -17,7 +17,7 @@ Every knob is an environment variable, read either by `sync_viewer.py` inside th
 | `WELL_IMAGE_ZARR` | `<BRIEFLOW_OUTPUT>/merge/images/<PLATE>/<row>/<col>/phenotype_well.zarr` | `sync_viewer.py` | whole-well | `WELL_IMAGE_ZARR=gs://.../phenotype_well.zarr` |
 | `PLACEMENT_PARQUET` | `<BRIEFLOW_OUTPUT>/merge/parquets/<PLATE>/<row>/<col>/positions_placement.parquet` | `sync_viewer.py` | both (whole-well placement, SBS registration) | `PLACEMENT_PARQUET=/tmp/positions_placement.parquet` |
 | `WELL_POINTS_MAX` | `150000` (the launcher forwards it only when you set it) | `sync_viewer.py`, `run-napari-gcp.sh` | whole-well | `WELL_POINTS_MAX=100000` |
-| `NAPARI_OPS_VERSION` | `dev`; the GCP image sets it from `--build-arg VERSION=...`, `run-napari-dev.sh` from `git describe --always --dirty --match 'v*'` of the viewer's checkout | `sync_viewer.py` | both | printed as `napari-ops-visualizer <version>` at startup and appended to the window title |
+| `NAPARI_OPS_VERSION` | `dev`; the GCP image sets it from `--build-arg VERSION=...`, `run-napari-dev.sh` from `git describe --always --dirty --match 'v*'` of the viewer's checkout, unless `VIEWER` exists only inside the image | `sync_viewer.py` | both | printed as `napari-ops-visualizer <version>` at startup and appended to the window title |
 | `PHE_OVERLAY_CAP` | `8` | `sync_viewer.py` | tile | `PHE_OVERLAY_CAP=4` |
 | `PHE_MASKS_VISIBLE` | `cells` (`all` and `none` accepted) | `sync_viewer.py`, `run-napari-gcp.sh` | tile | `PHE_MASKS_VISIBLE=cells,nuclei` |
 | `SBS_BASE_ORDER` | `DAPI,G,T,A,C` (brieflow's default base order along the SBS stack's base axis) | `sync_viewer.py` | tile | `SBS_BASE_ORDER=DAPI,A,C,G,T` |
@@ -45,7 +45,7 @@ Notes:
 | `XPRA_EXIT_WITH_CLIENT` | `no` | `Dockerfile.gcp`, `run-napari-gcp.sh` | launcher | leave `no`; `yes` tears the session down on tab reload |
 | `XPRA_PORT` | `9877` | `Dockerfile.gcp`, set from `PORT` by the launcher | launcher | |
 | `XPRA_START` | `python3 -u /workspace/sync_viewer.py` | `Dockerfile.gcp`, `run-napari-gcp.sh` | launcher | |
-| `VIEWER` | `$NAPARI_DIR/code/sync_viewer.py` | `run-napari-dev.sh` (SLURM) | launcher | `VIEWER=napari` for bare napari |
+| `VIEWER` | `$NAPARI_DIR/code/sync_viewer.py` | `run-napari-dev.sh` (SLURM) | launcher | `VIEWER=/workspace/sync_viewer.py` runs the viewer shipped in the image; `VIEWER=napari` for bare napari |
 | `PREFLIGHT` | `0` | `run-napari-gcp.sh` | launcher | `PREFLIGHT=1` runs `check_dataset.py` in the image first and aborts on FAIL; `PREFLIGHT_TILE=443` picks the tile |
 | `DATASET` | unset | both launchers | launcher | `DATASET=big1` sources `~/.config/napari-ops/datasets/big1.env`, else the repo's `datasets/big1.env`; `DATASET=/path/to/mine.env` (any value with `/` or ending in `.env`) sources that file. The profile wins over the config file; variables set on the command line win over both |
 | `NAPARI_OPS_ENV` | `~/.config/napari-ops/viewer.env` (sourced only if present) | both launchers | launcher | `NAPARI_OPS_ENV=~/other-site.env`; a named file that does not exist stops the launcher |

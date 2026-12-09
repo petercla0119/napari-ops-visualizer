@@ -191,6 +191,15 @@ def test_dev_version_from_the_viewer_checkout(hpc):
     assert env["SINGULARITYENV_NAPARI_OPS_VERSION"].startswith(sha[:7])
 
 
+def test_dev_viewer_inside_the_image_keeps_the_image_version(hpc):
+    """#186: VIEWER=/workspace/... exists only in the container; no host version may shadow the image's."""
+    r = hpc.run(DEV, BRIEFLOW_OUTPUT="/data/a/out", VIEWER="/nonexistent-image-path/sync_viewer.py", **hpc.slurm)
+    assert r.returncode == 0, r.stderr
+    args, env = _singularity(r.calls)
+    assert "--start=python3 -u /nonexistent-image-path/sync_viewer.py" in args
+    assert "NAPARI_OPS_VERSION" not in env and "SINGULARITYENV_NAPARI_OPS_VERSION" not in env
+    assert "(version from the image)" in (hpc.work / "napari_dev_connect_42.txt").read_text()
+
 def test_dev_access_control_opt_in(hpc):
     pw = _write(hpc.home / "pw", "secret\n")
     r = hpc.run(DEV, BRIEFLOW_OUTPUT="/data/a/out", XPRA_BIND="127.0.0.1", XPRA_PASSWORD_FILE=str(pw), **hpc.slurm)
