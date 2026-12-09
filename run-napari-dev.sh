@@ -73,8 +73,10 @@ export MKL_NUM_THREADS=${MKL_NUM_THREADS:-$OMP_NUM_THREADS}
 export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-$OMP_NUM_THREADS}
 export NUMEXPR_MAX_THREADS=${NUMEXPR_MAX_THREADS:-$OMP_NUM_THREADS}
 # Version shown in the viewer's log and window title: the checkout the viewer runs
-# from (cd first: git 1.8 on some clusters has no -C).
-if [ -z "${NAPARI_OPS_VERSION:-}" ]; then
+# from (cd first: git 1.8 on some clusters has no -C). A VIEWER that exists only
+# inside the image (VIEWER=/workspace/sync_viewer.py) keeps the image's own
+# NAPARI_OPS_VERSION, the release tag it was built from.
+if [ -z "${NAPARI_OPS_VERSION:-}" ] && [ -d "$(dirname "$VIEWER")" ]; then
   NAPARI_OPS_VERSION=$(cd "$(dirname "$VIEWER")" 2>/dev/null && git describe --always --dirty --match 'v*' 2>/dev/null)
   export NAPARI_OPS_VERSION=${NAPARI_OPS_VERSION:-unknown}
 fi
@@ -135,7 +137,7 @@ CONNECT_FILE=$NAPARI_DIR/${SLURM_JOB_NAME//-/_}_connect_${SLURM_JOB_ID}.txt   # 
 cat > "$CONNECT_FILE" << EOF
 ============================================================
  napari ${SLURM_JOB_NAME} on node: $NODE   (job $SLURM_JOB_ID)   port $PORT   dataset ${DATASET:-default}
- napari-ops-visualizer ${NAPARI_OPS_VERSION}${XPRA_PASSWORD_FILE:+   (password required)}
+ napari-ops-visualizer ${NAPARI_OPS_VERSION:-(version from the image)}${XPRA_PASSWORD_FILE:+   (password required)}
 
  STEP 1 - On your LAPTOP:
    ${TUNNEL}
