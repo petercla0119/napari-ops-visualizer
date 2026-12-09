@@ -20,7 +20,7 @@ VM=${VM:-napari-viewer}
 # Dataset profile (datasets/<name>.env in this checkout): DATASET=big1 fills
 # BRIEFLOW_OUTPUT / PLATE / WELL / PHE_CHANNEL_LABELS for that run; variables already
 # set in the environment win, and the defaults below cover whatever is still unset
-# (so no DATASET == tdp-gws, the historical behaviour).
+# (so no DATASET == tdp-gws, the historical behavior).
 if [ -n "${DATASET:-}" ]; then
   PROFILE=$(dirname "$0")/datasets/$DATASET.env
   [ -f "$PROFILE" ] || { echo "No dataset profile at $PROFILE"; exit 1; }

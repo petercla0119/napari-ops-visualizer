@@ -2,7 +2,7 @@
 
 Clear-cut cases are what BIG1 and TDP-GWS actually look like (2026-11-11 measurements);
 edge cases are the ways a new dataset has broken, or could break, the viewer: a 4-D field,
-z planes, a cycle / base mismatch, a channel-name count mismatch or colour names, labels of
+z planes, a cycle / base mismatch, a channel-name count mismatch or color names, labels of
 the wrong shape, a merge table with missing columns, foreign tile ids, out-of-range or
 transposed i/j, an unsorted huge table, a placement with the wrong tile size or a different
 orientation per modality. Unit tests drive the pure checks; the integration tests build a
@@ -65,7 +65,7 @@ def test_channel_labels():
     assert cd.check_channel_labels([f"c{i}" for i in range(16)], 16, "store")[0].code == "CH_GENERIC"
     assert cd.check_channel_labels([], 16, "store")[0].code == "CH_NO_LABELS"
     big1_from_nd2 = ["Green", "Far Red", "Blue", "Red"] + [f"{c}_round{r}" for r in (2, 3, 4) for c in ("Green", "Far Red", "Blue", "Red")]
-    assert cd.check_channel_labels(big1_from_nd2, 16, "metadata")[0].code == "CH_COLOUR_NAMES"  # what #53 derives on BIG1
+    assert cd.check_channel_labels(big1_from_nd2, 16, "metadata")[0].code == "CH_COLOR_NAMES"  # what #53 derives on BIG1
 
 
 # ── unit: labels ────────────────────────────────────────────────────────────────
@@ -197,7 +197,7 @@ def _write_field(path, data, labels=None, index=True, omero_labels=None):
 def build_dataset(root, *, plate="1", phe_tiles=2, sbs_sites=1, n_ch=4, n_cycles=3, n_bases=5, size=64, ssize=48,
                   labels_index=True, with_sbs=True, with_merge=True, with_placement=True, merge_tweak=None, sbs_labels=True):
     """Small, complete brieflow_output: fields + labels, a merge table whose centroids sit on
-    the labelled cells, and a placement that maps the matched cells onto each other."""
+    the labeled cells, and a placement that maps the matched cells onto each other."""
     import placement as pl
     root = Path(root); row, col = "A", "1"
     phe_lab, cent = _labels_with_cells(5, size)

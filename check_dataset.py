@@ -15,7 +15,7 @@ test_check_dataset.py can drive them on synthetic stores.
 
 Lessons behind each check (2026-11-11, BIG1 vs TDP-GWS):
 - a store may or may not carry plate / well metadata and the labels group index
-- the channel count varies (8 vs 16) and names can be colour names from the ND2 filenames
+- the channel count varies (8 vs 16) and names can be color names from the ND2 filenames
 - SBS fields are (cycle, base, y, x) with 13 or 15 cycles and 5 bases
 - merge tables range from 11 GB to 435 GB; per-tile reads stay fast only when the row groups
   are tile-sorted; i/j are (row, col) and must land on the matching cell label
@@ -35,7 +35,7 @@ REQUIRED_MERGE = ["tile", "site", "i_0", "j_0", "i_1", "j_1", "cell_barcode_0", 
 OPTIONAL_MERGE = ["cell_0", "cell_1", "cell_barcode_1", "gene_symbol_1", "mapped_single_gene"]
 PLACEMENT_COLS = ["modality", "tile", "x_pos", "y_pos", "dx", "dy", "source", "pixel_size", "height", "width",
                   "flipud", "fliplr", "rot90", "m00", "m01", "m10", "m11", "r2", "r4", "offset_x", "offset_y"]
-COLOUR_NAMES = {"green", "red", "blue", "far red", "farred", "cy3", "cy5", "cy7", "fitc", "dapi", "tritc", "texas red"}
+COLOR_NAMES = {"green", "red", "blue", "far red", "farred", "cy3", "cy5", "cy7", "fitc", "dapi", "tritc", "texas red"}
 DEFAULT_BASES = ["DAPI", "G", "T", "A", "C"]
 EAGER_ROWS = 2_000_000          # = sync_viewer.WELL_TABLE_EAGER_ROWS
 
@@ -105,9 +105,9 @@ def check_channel_labels(labels, n_channels, source):
         return [Finding("FAIL", "CH_COUNT", f"{len(labels)} channel names from {source} but the field has {n_channels} channels: {labels}")]
     if all(re.fullmatch(r"c\d+", l) for l in labels):
         return [Finding("WARN", "CH_GENERIC", f"channel names are generic ({labels[:3]}...); set PHE_CHANNEL_LABELS")]
-    colour = [l for l in labels if re.sub(r"_round\d+$", "", l).strip().lower() in COLOUR_NAMES and l.upper() != "DAPI"]
-    if len(colour) >= max(2, n_channels // 2):
-        return [Finding("WARN", "CH_COLOUR_NAMES", f"channel names look like acquisition colours, not markers ({colour[:4]}...): set PHE_CHANNEL_LABELS from the run's config")]
+    color = [l for l in labels if re.sub(r"_round\d+$", "", l).strip().lower() in COLOR_NAMES and l.upper() != "DAPI"]
+    if len(color) >= max(2, n_channels // 2):
+        return [Finding("WARN", "CH_COLOR_NAMES", f"channel names look like acquisition colors, not markers ({color[:4]}...): set PHE_CHANNEL_LABELS from the run's config")]
     return [Finding("PASS", "CH_LABELS", f"{n_channels} channel names from {source}: {labels}")]
 
 
@@ -201,7 +201,7 @@ def check_rowgroups_tile_sorted(tile_min_max, n_rows):
     """Per-row-group (min, max) of `tile`. Above EAGER_ROWS the viewer reads one tile at a
     time with pushdown, which skips a row group only when its tile statistics exclude the
     tile; the cost per field is the share of row groups whose range covers a tile. BIG1
-    (56 groups, each a tile range, neighbours touching) reads 1-2 groups per tile."""
+    (56 groups, each a tile range, neighbors touching) reads 1-2 groups per tile."""
     if n_rows <= EAGER_ROWS:
         return [Finding("PASS", "MERGE_SIZE", f"merge table has {n_rows:,} rows; read once into memory")]
     if not tile_min_max or any(m is None for mm in tile_min_max for m in mm):
