@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
 
@@ -1536,30 +1537,33 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
     except Exception as e:
         print(f"{tag} list_labels failed for field {field}: {e}")
 
-    # #208: only a mask that starts visible is read now; a hidden one is a lazy dask array
-    # that napari reads the first time it is shown (level 0 either way, so hover and the
-    # identity map see the same pixels).
+    # #208: the masks are opened and read concurrently (each label open is ~0.2 s of
+    # metadata reads over GCS; they ran one after another), and only a mask that starts
+    # visible is read now: a hidden one is a lazy dask array that napari reads the first
+    # time it is shown. Level 0 either way, so hover and the identity map see the same
+    # pixels. Layers are still added here, on the GUI thread, in order.
     if names:
-        for lbl_name in names:
-            try:
-                shown = visible and _mask_visible(lbl_name)
-                lbl = _squeeze2d(container.get_label(name=lbl_name).get_array(**({} if shown else {"mode": "dask"})))
-                _style_mask(viewer.add_labels(lbl, name=_layer_name(tag, field, lbl_name),
-                                              visible=shown,
-                                              opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
-            except Exception as e:
-                print(f"{tag} label '{lbl_name}' load failed for field {field}: {e}")
-        return
+        def read(lbl_name, shown):
+            return _squeeze2d(container.get_label(name=lbl_name).get_array(**({} if shown else {"mode": "dask"})))
+    else:
+        # Fallback: no labels group index -- read the arrays straight off the store.
+        labels_root = _labels_root(tag, field)
+        names = _list_label_dirs(labels_root)
 
-    # Fallback: no labels group index -- read the arrays straight off the store.
-    labels_root = _labels_root(tag, field)
-    for lbl_name in _list_label_dirs(labels_root):
-        shown = visible and _mask_visible(lbl_name)
-        lbl = _read_label_direct(labels_root, lbl_name, lazy=not shown)
-        if lbl is not None:
-            _style_mask(viewer.add_labels(lbl, name=_layer_name(tag, field, lbl_name),
-                                          visible=shown,
-                                          opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
+        def read(lbl_name, shown):
+            return _read_label_direct(labels_root, lbl_name, lazy=not shown)
+    shown = {n: visible and _mask_visible(n) for n in names}
+    with ThreadPoolExecutor(max_workers=max(1, len(names))) as ex:
+        futures = {n: ex.submit(read, n, shown[n]) for n in names}
+    for lbl_name, fut in futures.items():
+        try:
+            lbl = fut.result()
+            if lbl is not None:
+                _style_mask(viewer.add_labels(lbl, name=_layer_name(tag, field, lbl_name),
+                                              visible=shown[lbl_name],
+                                              opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
+        except Exception as e:
+            print(f"{tag} label '{lbl_name}' load failed for field {field}: {e}")
 
 
 def _mirror_current_style(layer, track_global_size: bool = False):
