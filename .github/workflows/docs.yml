@@ -1,21 +1,26 @@
-# Docs build check: the same `sphinx-build -W` a reviewer runs locally, on every
-# PR that touches the docs, plus on pushes to gcp-vm. Fails on any Sphinx
-# warning. The rendered HTML is attached as a run artifact so a page can be
-# previewed without building locally (hosting is still undecided).
+# Docs: the same `sphinx-build -W` a reviewer runs locally, on every PR that
+# touches the docs (fails on any Sphinx warning; the HTML is attached as a run
+# artifact for preview), and on pushes to gcp-vm, which also publish the site to
+# GitHub Pages (#184): https://petercla0119.github.io/napari-ops-visualizer/
+# Pages must be enabled once in the repository settings with source
+# "GitHub Actions"; until then the deploy job fails and the build still passes.
+# Run it by hand (Actions > docs > Run workflow) to republish without a docs change.
 name: docs
 
 on:
   pull_request:
     paths:
       - "docs/**"
-      - ".readthedocs.yaml"
       - ".github/workflows/docs.yml"
   push:
     branches: [gcp-vm]
     paths:
       - "docs/**"
-      - ".readthedocs.yaml"
       - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -32,6 +37,28 @@ jobs:
       - run: pip install -r docs/requirements.txt
       - run: sphinx-build -W --keep-going -b html docs/source docs/_build/html
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
         with:
           name: docs-html
           path: docs/_build/html
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: docs/_build/html
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/gcp-vm'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

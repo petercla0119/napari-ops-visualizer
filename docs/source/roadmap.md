@@ -24,5 +24,4 @@ The pre-docs README carried a four-item "Next" list. Status at the documented co
 
 ## Not planned in this repository
 
-- Hosting these docs. The `.readthedocs.yaml` is in place; the repository is private, so a hosting decision is pending.
 - Re-verifying the Cheaha path at the documented commit (chapter 2 explains the gap).
