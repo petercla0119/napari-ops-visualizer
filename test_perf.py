@@ -242,16 +242,37 @@ def test_add_store_multiscale_builds_level_list():
     assert data[1].shape == (2, 1, 1, 2, 2)                        # coarsest last
 
 
-def test_add_store_multiscale_contrast_from_coarsest_level():
-    # Contrast must come from the COARSEST slice (smallest read), not level 0:
-    # fine ch0 is 0..15 but coarse ch0 is constant 3 → degenerate → None.
-    fine = _cyx([(0, 15), (0, 0)])
-    coarse = np.stack([np.full((2, 2), 3, np.uint16), np.zeros((2, 2), np.uint16)])
-    well = _well_from_levels([fine, coarse])
+def _smoothed_pyramid(cyx, n=5):
+    """Finest-first levels, each a rounded 2x2 mean of the previous: smooths like
+    the Gaussian levels add_pyramids.py writes (#198), so lone bright pixels fade."""
+    levels = [cyx]
+    for _ in range(n - 1):
+        a = levels[-1].astype(np.float64)
+        c, ny, nx = a.shape
+        levels.append(np.rint(a.reshape(c, ny // 2, 2, nx // 2, 2).mean(axis=(2, 4))).astype(cyx.dtype))
+    return levels
+
+
+def test_add_store_multiscale_contrast_from_finest_level():
+    # #202: the window comes from level 0, not the smoothed coarsest level, so it
+    # (and the slider range napari derives from it) matches a single-level store.
+    rng = np.random.default_rng(0)
+    cyx = rng.normal(1000, 50, (2, 64, 64)).clip(0).astype(np.uint16)
+    cyx[0, 10, 17], cyx[0, 40, 3], cyx[1, 5, 5] = 15870, 9000, 30000   # few bright pixels set the max
+    levels = _smoothed_pyramid(cyx)                                     # 64 -> 32 -> 16 -> 8 -> 4
     viewer = _RecViewer()
-    sv._add_store(viewer, well, "0", "PHE")
-    _, kw = viewer.added[0]
-    assert kw["contrast_limits"] is None            # coarse ch0 constant, not 0..15
+    sv._add_store(viewer, _well_from_levels(levels), "0", "PHE")
+    data, kw = viewer.added[0]
+    assert kw["multiscale"] is True and len(data) == 5
+    lo0, hi0 = float(cyx[0].min()), float(cyx[0].max())
+    assert kw["contrast_limits"] == [lo0, hi0]                          # level-0 window, exactly
+    assert sv._contrast_limits(levels[-1])[1] < 0.2 * hi0               # what the coarsest level gave
+    single = _RecViewer()
+    sv._add_store(single, _well_from_cyx(cyx), "0", "PHE")
+    assert single.added[0][1]["contrast_limits"] == kw["contrast_limits"]   # same as the single-level store
+    napari = pytest.importorskip("napari")
+    layer = napari.layers.Image(data, multiscale=True, contrast_limits=kw["contrast_limits"])
+    assert tuple(layer.contrast_limits_range) == (lo0, hi0)             # slider range not narrowed
 
 
 def test_add_store_single_level_falls_back_to_scalar():
