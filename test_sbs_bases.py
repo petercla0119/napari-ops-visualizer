@@ -214,3 +214,24 @@ def test_base_overlay_skips_a_site_that_fails_to_open_and_builds_the_rest(monkey
     v = _Viewer()
     names = sv._add_sbs_base_overlay(v, _BadWell(), "26", ["26", "135"], [1])
     assert names == ["SBS_G [site 135]"] and [ly.name for ly in v.layers] == names
+
+
+def test_sbs_base_overlay_reads_each_site_once_for_all_bases(monkeypatch):
+    """#206: one level-0 chunk holds every cycle and base, so one contrast read per
+    site serves every picked base; a locked base is left out of the read."""
+    monkeypatch.setattr(sv, "sbs_registration", lambda f, s: None)
+    reads = []
+    real = sv._contrast_windows
+    monkeypatch.setattr(sv, "_contrast_windows", lambda level, idx: reads.append((level.shape, list(idx))) or real(level, idx))
+    monkeypatch.setattr(sv, "_contrast_limits", lambda *_: (_ for _ in ()).throw(AssertionError("per-base read")))
+    lock = sv.ChannelStyleLock()
+    lock.on = True
+    lock.remember("SBS_T", "magma", (3.0, 9.0))
+    v = _Viewer()
+    sv._add_sbs_base_overlay(v, _Well(), "419", ["150", "151"], [0, 1, 2, 4], lock=lock)
+    assert reads == [((5, 4, 4), [0, 1, 4])] * 2                  # cycle 0 of level 0, T (locked) skipped
+    by_name = {ly.name: ly.kw["contrast_limits"] for ly in v.layers}
+    for k, b in ((0, "DAPI"), (1, "G"), (4, "C")):
+        plane = np.asarray(L0[0, 0, k])
+        assert by_name[f"SBS_{b} [site 150]"] == [float(plane.min()), float(plane.max())]
+    assert by_name["SBS_T [site 150]"] == (3.0, 9.0)

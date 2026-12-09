@@ -1149,9 +1149,13 @@ def _add_sbs_base_overlay(viewer, sbs_well, field, sites, bases, lock=None) -> l
             built.append((aff3, tuple(int(n) for n in levels[0].shape[-2:])))
         aff = _affine_for_ndim(aff3, 4)
         multiscale = len(levels) > 1
+        styles = {k: lock.style_for(_pick_label(("SBS", k), [])) if lock else (None, None) for k in bases}
+        # #206: ONE read of cycle 0 for every base without a locked window (as #95 for PHE):
+        # a level-0 chunk holds every cycle and base, so a read per base re-read it each time.
+        windows = _contrast_windows(levels[0][0], [k for k in bases if not styles[k][1]])
         for k in bases:
             label = _pick_label(("SBS", k), [])
-            locked_cmap, locked_limits = lock.style_for(label) if lock else (None, None)
+            locked_cmap, locked_limits = styles[k]
             data = [lv[:, k:k + 1] for lv in levels]
             layer = viewer.add_image(
                 data if multiscale else data[0],
@@ -1161,7 +1165,7 @@ def _add_sbs_base_overlay(viewer, sbs_well, field, sites, bases, lock=None) -> l
                 multiscale=multiscale,
                 scale=(1, _BROADCAST_SCALE, 1, 1),
                 affine=aff,
-                contrast_limits=locked_limits or _contrast_limits(data[0]),   # #202: finest level
+                contrast_limits=locked_limits or windows.get(k),   # #202: finest level, cycle 0
             )
             if lock is not None:
                 rng = lock.range_for(label)
