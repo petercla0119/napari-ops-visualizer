@@ -4,6 +4,16 @@ A napari viewer for exploring [brieflow](https://github.com/cheeseman-lab/briefl
 (optical pooled screen) pipeline outputs — loads SBS and phenotype OME-Zarr stores
 side-by-side with synchronized per-field (tile) navigation.
 
+## Quickstart
+
+Each release is one container image, `ghcr.io/petercla0119/napari-ops-visualizer:vX.Y.Z`,
+for Docker and for Apptainer / Singularity. To run it on your own brieflow output:
+
+- **GCP Compute Engine (Docker)** — [GCP quickstart](https://petercla0119.github.io/napari-ops-visualizer/quickstart_gce.html)
+- **SLURM cluster (Apptainer / Singularity)** — [HPC quickstart](https://petercla0119.github.io/napari-ops-visualizer/quickstart_hpc.html)
+- **Before the first launch** — [supported brieflow outputs](https://petercla0119.github.io/napari-ops-visualizer/supported_brieflow_outputs.html) and the `check_dataset.py` preflight
+- **Upgrading** — [upgrade and rollback](https://petercla0119.github.io/napari-ops-visualizer/upgrade_rollback.html); changes per release in [CHANGELOG.md](CHANGELOG.md)
+
 ## Documentation
 
 The documentation is published at **https://petercla0119.github.io/napari-ops-visualizer/**
@@ -40,4 +50,4 @@ reference clones, the test `*.zarr` data, the `*.sif` container image, job logs,
 
 ## Status
 
-Deployed on the `napari-viewer` GCP VM from `gcp-vm @ a9afa2c`. Open work is on the docs' Roadmap page and in the issue tracker.
+Releases and what changed in each: [CHANGELOG.md](CHANGELOG.md) and the GitHub Releases page. Open work is on the docs' Roadmap page and in the issue tracker.
