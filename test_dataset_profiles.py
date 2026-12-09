@@ -1,62 +1,236 @@
-"""Dataset profiles (datasets/<name>.env) and the launcher knobs that read them.
+"""Launcher config: the user config file, DATASET profiles, required values, and the
+SLURM launcher's thread caps, version and xpra access options.
 
-The viewer itself is dataset-agnostic; what differs between BIG1 and TDP-GWS is
-configuration (data root, plate index, channel names). A profile is a shell file of
-defaults sourced by the launchers, so a test is: source it in a clean shell and read
-the variables back, then prove that an already-set variable wins.
+Both launchers run for real against stub `docker` / `singularity` executables that
+record their arguments and environment, with HOME pointed at a temporary directory,
+so every branch of the config resolution is exercised without Docker, SLURM or a
+cluster. The viewer's own version line and BRIEFLOW_OUTPUT check run as a subprocess.
 
 Run:
     python -m pytest -q test_dataset_profiles.py
 """
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 HERE = Path(__file__).parent
-PROFILES = sorted((HERE / "datasets").glob("*.env"))
+GCP = HERE / "run-napari-gcp.sh"
+DEV = HERE / "run-napari-dev.sh"
+
+STUB = """#!/bin/bash
+{ echo "ARGS $*"; env | grep -E '^(SINGULARITYENV_|OMP_|MKL_|OPENBLAS_|NUMEXPR_|NAPARI_OPS_VERSION=)' | sed 's/^/ENV /'; } >> "$STUB_LOG"
+"""
 
 
-def _source(profile, env=None):
-    """Variables exported after sourcing `profile` in a clean bash."""
-    cmd = f'. "{profile}" && for v in BRIEFLOW_OUTPUT PLATE WELL PHE_CHANNEL_LABELS; do echo "$v=${{!v:-}}"; done'
-    out = subprocess.run(["bash", "-c", cmd], env={"PATH": os.environ["PATH"], **(env or {})},
-                         capture_output=True, text=True, check=True).stdout
-    return dict(line.split("=", 1) for line in out.strip().splitlines())
+@pytest.fixture
+def box(tmp_path):
+    """A temporary HOME with ~/.config/napari-ops/, stub executables on PATH, and a run() helper."""
+    home = tmp_path / "home"
+    cfg = home / ".config" / "napari-ops"
+    (cfg / "datasets").mkdir(parents=True)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    for name in ("docker", "singularity"):
+        (bin_ / name).write_text(STUB)
+        (bin_ / name).chmod(0o755)
+    log = tmp_path / "stub.log"
+
+    class Box:
+        pass
+
+    b = Box()
+    b.home, b.cfg, b.log, b.tmp = home, cfg, log, tmp_path
+
+    def run(script, **env):
+        base = {"PATH": f"{bin_}:{os.environ['PATH']}", "HOME": str(home), "USER": "u", "STUB_LOG": str(log)}
+        r = subprocess.run(["bash", str(script)], env={**base, **env}, capture_output=True, text=True)
+        r.calls = log.read_text() if log.exists() else ""
+        return r
+
+    b.run = run
+    return b
 
 
-def test_profiles_exist():
-    assert [p.name for p in PROFILES] == ["big1.env", "tdp-gws.env"]
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
 
 
-def test_big1_profile_values():
-    v = _source(HERE / "datasets" / "big1.env")
-    assert v["BRIEFLOW_OUTPUT"].endswith("big1_analysis/1.5.0/test-brieflow-analysis/analysis/brieflow_output")
-    assert (v["PLATE"], v["WELL"]) == ("1", "A/1")
-    labels = v["PHE_CHANNEL_LABELS"].split(",")
-    assert len(labels) == 16                                   # 4 rounds x 4 channels on the aligned zarr's c axis
-    assert [i for i, l in enumerate(labels) if l.startswith("DAPI")] == [2, 6, 10, 14]   # config dapi_index 2 + one per round
+def _docker_run(calls):
+    """The `docker run -d` line the GCP launcher issued."""
+    return next(l for l in calls.splitlines() if l.startswith("ARGS run -d"))
 
 
-def test_tdp_gws_profile_matches_launcher_defaults():
-    v = _source(HERE / "datasets" / "tdp-gws.env")
-    launcher = (HERE / "run-napari-gcp.sh").read_text()
-    assert f"BRIEFLOW_OUTPUT=${{BRIEFLOW_OUTPUT:-{v['BRIEFLOW_OUTPUT']}}}" in launcher
-    assert f"PLATE=${{PLATE:-{v['PLATE']}}}" in launcher and v["WELL"] == "A/1"
-    assert v["PHE_CHANNEL_LABELS"] == ""                       # names come from the acquisition metadata (#53)
+# ── datasets/ ships only the commented template ────────────────────────────────────
+def test_only_the_example_profile_ships():
+    assert [p.name for p in (HERE / "datasets").glob("*.env")] == ["example.env"]
 
 
-@pytest.mark.parametrize("profile", PROFILES, ids=lambda p: p.stem)
-def test_environment_wins_over_profile(profile):
-    v = _source(profile, env={"BRIEFLOW_OUTPUT": "gs://elsewhere/out", "PLATE": "9", "PHE_CHANNEL_LABELS": "A,B"})
-    assert (v["BRIEFLOW_OUTPUT"], v["PLATE"], v["PHE_CHANNEL_LABELS"]) == ("gs://elsewhere/out", "9", "A,B")
+def test_example_profile_sets_nothing():
+    probe = 'before=$(env | sort); set -a; . "$1"; set +a; [ "$before" = "$(env | sort)" ] && echo SAME'
+    out = subprocess.run(["bash", "-c", probe, "_", str(HERE / "datasets" / "example.env")],
+                         capture_output=True, text=True, env={"PATH": os.environ["PATH"]}).stdout
+    assert out.strip() == "SAME"
 
 
-def test_launchers_parse_and_reject_unknown_profile(tmp_path):
-    for script in ("run-napari-dev.sh", "run-napari-gcp.sh"):
-        subprocess.run(["bash", "-n", str(HERE / script)], check=True)
-    # the dev launcher resolves the profile next to VIEWER; an unknown name must stop before sbatch work
-    r = subprocess.run(["bash", str(HERE / "run-napari-dev.sh")], capture_output=True, text=True,
-                       env={"PATH": os.environ["PATH"], "DATASET": "nope", "VIEWER": str(HERE / "sync_viewer.py"), "USER": "x"})
-    assert r.returncode == 1 and "No dataset profile" in r.stdout
+# ── run-napari-gcp.sh ──────────────────────────────────────────────────────────────
+def test_gcp_config_file_supplies_the_site_values(box):
+    _write(box.cfg / "viewer.env", "BRIEFLOW_OUTPUT=gs://cfg/out\nPLATE=4\nWELL=A/1\nPROJECT=p\nZONE=z\nVM=v\n")
+    r = box.run(GCP)
+    assert r.returncode == 0, r.stderr
+    run = _docker_run(r.calls)
+    for kv in ("BRIEFLOW_OUTPUT=gs://cfg/out", "PLATE=4", "WELL=A/1", "PHE_ZARR=gs://cfg/out/phenotype/aligned_4.zarr",
+               "MERGE_PARQUET=gs://cfg/out/merge/parquets/4/A/1/merge_final.parquet", "127.0.0.1:9877:9877"):
+        assert kv in run
+    assert "gcloud compute ssh v --project=p --zone=z" in r.stdout
+
+
+def test_gcp_environment_beats_profile_beats_config(box):
+    _write(box.cfg / "viewer.env", "BRIEFLOW_OUTPUT=gs://cfg/out\nPLATE=4\nWELL=A/1\n")
+    _write(box.cfg / "datasets" / "other.env", "BRIEFLOW_OUTPUT=gs://profile/out\nPLATE=7\nWELL=B/2\n")
+    run = _docker_run(box.run(GCP, DATASET="other", PLATE="9").calls)
+    assert "BRIEFLOW_OUTPUT=gs://profile/out" in run      # profile over config
+    assert "WELL=B/2" in run
+    assert "PLATE=9" in run                               # environment over profile
+
+
+def test_gcp_dataset_as_a_path(box):
+    prof = _write(box.tmp / "elsewhere" / "mine.env", "BRIEFLOW_OUTPUT=gs://path/out\nPLATE=2\n")
+    run = _docker_run(box.run(GCP, DATASET=str(prof)).calls)
+    assert "BRIEFLOW_OUTPUT=gs://path/out" in run and "PLATE=2" in run
+
+
+def test_gcp_named_dataset_prefers_the_user_dir_over_the_repo(box):
+    # the repo's datasets/example.env sets nothing; a user file of the same name wins
+    _write(box.cfg / "viewer.env", "BRIEFLOW_OUTPUT=gs://cfg/out\nPLATE=4\n")
+    assert "BRIEFLOW_OUTPUT=gs://cfg/out" in _docker_run(box.run(GCP, DATASET="example").calls)   # repo fallback
+    box.log.unlink()
+    _write(box.cfg / "datasets" / "example.env", "BRIEFLOW_OUTPUT=gs://user/out\n")
+    assert "BRIEFLOW_OUTPUT=gs://user/out" in _docker_run(box.run(GCP, DATASET="example").calls)
+
+
+def test_gcp_nondefault_config_file(box):
+    alt = _write(box.tmp / "alt.env", "BRIEFLOW_OUTPUT=/local/out\nPLATE=1\n")
+    run = _docker_run(box.run(GCP, NAPARI_OPS_ENV=str(alt)).calls)
+    assert "BRIEFLOW_OUTPUT=/local/out" in run and "/local/out:/local/out:ro" in run   # a directory is bind-mounted
+    r = box.run(GCP, NAPARI_OPS_ENV=str(box.tmp / "missing.env"))
+    assert r.returncode == 1 and "does not exist" in r.stderr
+
+
+@pytest.mark.parametrize("cfg, missing", [("", "BRIEFLOW_OUTPUT"), ("BRIEFLOW_OUTPUT=gs://x/out\n", "PLATE")])
+def test_gcp_missing_value_fails_before_docker(box, cfg, missing):
+    _write(box.cfg / "viewer.env", cfg)
+    r = box.run(GCP)
+    assert r.returncode == 1
+    assert r.stderr.strip().splitlines() == [r.stderr.strip()]          # one line
+    assert f"{missing} is not set" in r.stderr
+    assert r.calls == ""                                               # docker never ran
+
+
+def test_unknown_dataset_fails(box):
+    _write(box.cfg / "viewer.env", "BRIEFLOW_OUTPUT=gs://x/out\nPLATE=1\nNAPARI_DIR=%s\nNAPARI_SIF=%s\n" % (box.tmp, box.tmp / "x.sif"))
+    for script in (GCP, DEV):
+        r = box.run(script, DATASET="nope")
+        assert r.returncode == 1 and "no dataset profile for DATASET=nope" in r.stderr, script
+
+
+# ── run-napari-dev.sh ──────────────────────────────────────────────────────────────
+@pytest.fixture
+def hpc(box):
+    work = box.tmp / "work"
+    _write(work / "code" / "sync_viewer.py", "")
+    _write(work / "img.sif", "")
+    _write(box.cfg / "viewer.env",
+           f"NAPARI_DIR={work}\nNAPARI_SIF={work}/img.sif\nNAPARI_BINDS=/data/a,/data/b\nNAPARI_LOGIN_HOST=login.example\n")
+    box.work = work
+    box.slurm = {"SLURM_JOB_ID": "42", "SLURM_JOB_NAME": "napari-dev", "SLURM_CPUS_PER_TASK": "6"}
+    return box
+
+
+def _singularity(calls):
+    args = next(l for l in calls.splitlines() if l.startswith("ARGS exec"))
+    env = dict(l[4:].split("=", 1) for l in calls.splitlines() if l.startswith("ENV "))
+    return args, env
+
+
+def test_dev_defaults_unchanged_and_values_reach_the_container(hpc):
+    _write(hpc.cfg / "datasets" / "d1.env", "BRIEFLOW_OUTPUT=/data/a/out\nPLATE=1\nPHE_CHANNEL_LABELS=A,B\n")
+    r = hpc.run(DEV, DATASET="d1", **hpc.slurm)
+    assert r.returncode == 0, r.stderr
+    args, env = _singularity(r.calls)
+    assert "-B /data/a:/data/a -B /data/b:/data/b" in args
+    assert "--bind-tcp=0.0.0.0:9877" in args and "--tcp-auth" not in args      # opt-in only
+    assert f"--start=python3 -u {hpc.work}/code/sync_viewer.py" in args
+    for v, want in [("BRIEFLOW_OUTPUT", "/data/a/out"), ("PLATE", "1"), ("PHE_CHANNEL_LABELS", "A,B"),
+                    ("OMP_NUM_THREADS", "6"), ("MKL_NUM_THREADS", "6"), ("OPENBLAS_NUM_THREADS", "6"),
+                    ("NUMEXPR_MAX_THREADS", "6"), ("NAPARI_OPS_VERSION", "unknown")]:
+        assert env.get(f"SINGULARITYENV_{v}") == want, v
+    assert env["OMP_NUM_THREADS"] == "6"
+    connect = (hpc.work / "napari_dev_connect_42.txt").read_text()
+    assert "ssh -L 9877:" in connect and "u@login.example" in connect
+
+
+def test_dev_repo_profile_next_to_the_viewer(hpc):
+    _write(hpc.work / "code" / "datasets" / "repo1.env", "BRIEFLOW_OUTPUT=/data/b/out\n")
+    _, env = _singularity(hpc.run(DEV, DATASET="repo1", **hpc.slurm).calls)
+    assert env["SINGULARITYENV_BRIEFLOW_OUTPUT"] == "/data/b/out"
+
+
+def test_dev_version_from_the_viewer_checkout(hpc):
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    code = hpc.work / "code"
+    subprocess.run(git + ["init", "-q", str(code)], check=True)
+    subprocess.run(git + ["-C", str(code), "add", "."], check=True)
+    subprocess.run(git + ["-C", str(code), "commit", "-qm", "x"], check=True)
+    sha = subprocess.run(["git", "-C", str(code), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    _, env = _singularity(hpc.run(DEV, BRIEFLOW_OUTPUT="/data/a/out", **hpc.slurm).calls)
+    assert env["SINGULARITYENV_NAPARI_OPS_VERSION"].startswith(sha[:7])
+
+
+def test_dev_access_control_opt_in(hpc):
+    pw = _write(hpc.home / "pw", "secret\n")
+    r = hpc.run(DEV, BRIEFLOW_OUTPUT="/data/a/out", XPRA_BIND="127.0.0.1", XPRA_PASSWORD_FILE=str(pw), **hpc.slurm)
+    args, _ = _singularity(r.calls)
+    assert "--bind-tcp=127.0.0.1:9877" in args and f"--tcp-auth=file:filename={pw}" in args
+    connect = (hpc.work / "napari_dev_connect_42.txt").read_text()
+    assert "ssh -L 9877:localhost:9877 -J u@login.example" in connect and "password required" in connect
+    r = hpc.run(DEV, BRIEFLOW_OUTPUT="/data/a/out", XPRA_PASSWORD_FILE=str(hpc.tmp / "none"), **hpc.slurm)
+    assert r.returncode == 1 and "not readable" in r.stderr
+
+
+@pytest.mark.parametrize("drop, missing", [("NAPARI_DIR", "NAPARI_DIR"), ("NAPARI_SIF", "NAPARI_SIF"), (None, "BRIEFLOW_OUTPUT")])
+def test_dev_missing_value_fails_before_singularity(hpc, drop, missing):
+    cfg = hpc.cfg / "viewer.env"
+    if drop:
+        cfg.write_text("".join(l + "\n" for l in cfg.read_text().splitlines() if not l.startswith(drop + "=")))
+    r = hpc.run(DEV, **({} if drop is None else {"BRIEFLOW_OUTPUT": "/data/a/out"}), **hpc.slurm)
+    assert r.returncode == 1 and f"{missing} is not set" in r.stderr
+    assert r.calls == ""
+
+
+def test_dev_environment_beats_config(hpc):
+    _, env = _singularity(hpc.run(DEV, BRIEFLOW_OUTPUT="/data/a/out", OMP_NUM_THREADS="2", **hpc.slurm).calls)
+    assert env["SINGULARITYENV_OMP_NUM_THREADS"] == "2" and env["SINGULARITYENV_MKL_NUM_THREADS"] == "2"
+
+
+# ── the viewer's version line and data-root check ──────────────────────────────────
+def test_viewer_prints_version_and_requires_brieflow_output():
+    env = {k: v for k, v in os.environ.items() if k != "BRIEFLOW_OUTPUT"}
+    env["NAPARI_OPS_VERSION"] = "v9.9.9-test"
+    r = subprocess.run([sys.executable, str(HERE / "sync_viewer.py")], env=env, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 1
+    assert r.stdout.splitlines()[0] == "napari-ops-visualizer v9.9.9-test"
+    assert "BRIEFLOW_OUTPUT is not set" in r.stderr
+
+
+def test_app_version(monkeypatch):
+    import sync_viewer as sv
+    monkeypatch.setenv("NAPARI_OPS_VERSION", "abc1234")
+    assert sv.app_version() == "abc1234"
+    monkeypatch.delenv("NAPARI_OPS_VERSION")
+    assert sv.app_version() == "dev"
+    assert 'napari.Viewer(title=f"brieflow sync viewer {app_version()}")' in Path(sv.__file__).read_text()

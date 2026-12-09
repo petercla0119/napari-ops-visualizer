@@ -2,7 +2,7 @@
 and labels, no display needed. Runs wherever sync_viewer.py runs (Cheaha dev
 container, the GCP image, a local env):
 
-    DATASET=big1 python3 _check.py            # or any BRIEFLOW_OUTPUT / PLATE / WELL env
+    BRIEFLOW_OUTPUT=<your brieflow_output> PLATE=1 WELL=A/1 python3 _check.py
 """
 import os, sys, warnings
 warnings.filterwarnings('ignore')

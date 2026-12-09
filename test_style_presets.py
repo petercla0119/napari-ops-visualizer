@@ -211,7 +211,7 @@ def test_preset_names_lists_the_json_stems_sorted(monkeypatch, tmp_path):
 
 
 def test_navigator_has_the_saved_picker_and_no_scope_radio():
-    # 2026-11-05 (Claire): Import applies the whole preset; the Both / PHE / SBS radio is gone
+    # 2026-11-05: Import applies the whole preset; the Both / PHE / SBS radio is gone
     src = inspect.getsource(sv.FieldNavigator.__init__)
     assert 'ComboBox(label="Saved"' in src and "choices=_preset_names" in src
     assert 'label="Load"' not in src and "_import_scope" not in src

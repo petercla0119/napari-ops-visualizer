@@ -2,24 +2,33 @@
 # Built on napari's official xpra image (Xvfb + Xpra + napari preconfigured);
 # we add the GCS/zarr/ngio stack + the viewer. Launch with run-napari-gcp.sh.
 #
-# ponytail: no multi-stage build, no version pins beyond ngio — this is a dev
-# viewer image, not a reproducible release. Pin the rest when it actually drifts.
-FROM ghcr.io/napari/napari-xpra:latest
+# Pinned so a rebuild reproduces the image that runs today: the base by digest
+# (napari-xpra:latest as of 2026-09-01, napari git 522e4f16, xpra 6.5.3) and every
+# Python package at the version found in the napari-gcp:dev image built 2026-11-07
+# (constraints-gcp.txt holds the full freeze, transitive packages included).
+# ponytail: no multi-stage build; bump the digest and the constraints together.
+FROM ghcr.io/napari/napari-xpra@sha256:c264b1f96a2092e120307c0d03f3ef4853ed798a60a399345866552e26f7a8fc
 
 # ngio 1.1.0 is the version the GCS container-per-field reader was verified
 # against on the VM. The plate API in 0.5.x can't index these metadata-less
 # brieflow plates, so sync_viewer.py opens each field container directly.
-RUN python3 -m pip install --no-cache-dir \
+COPY constraints-gcp.txt /tmp/constraints-gcp.txt
+RUN python3 -m pip install --no-cache-dir -c /tmp/constraints-gcp.txt \
     "ngio==1.1.0" \
-    gcsfs \
-    fsspec \
-    zarr \
-    "dask[array]" \
-    pyarrow \
-    pandas
+    "gcsfs==2026.8.1" \
+    "fsspec==2026.7.0" \
+    "zarr==3.1.6" \
+    "dask[array]==2026.7.1" \
+    "pyarrow==25.0.1" \
+    "pandas==2.3.3"
 
 WORKDIR /workspace
 COPY sync_viewer.py placement.py check_dataset.py /workspace/
+
+# Version printed at startup and shown in the window title:
+#   docker build -f Dockerfile.gcp --build-arg VERSION=$(git describe --always --dirty --match 'v*') -t napari-gcp:dev .
+ARG VERSION=dev
+ENV NAPARI_OPS_VERSION=$VERSION
 
 # The napari-xpra entrypoint runs $XPRA_START inside the Xpra session and serves
 # the browser client on $XPRA_PORT (published by run-napari-gcp.sh).

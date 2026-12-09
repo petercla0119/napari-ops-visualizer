@@ -1,44 +1,58 @@
 #!/usr/bin/env bash
-# Launch the brieflow GCS napari viewer on the GCP VM. Docker analogue of the
-# Cheaha run-napari-dev.sh: no Singularity/SIF-staging/module-load (Docker's
-# image cache replaces them), but keeps the persistent numba cache so napari's
-# label colormap JIT-compiles once (else "Show masks" freezes on every start).
-# Reads zarr from GCS via the VM's attached read-only service account.
+# Launch the brieflow napari viewer in Docker on a GCP VM (or any Docker host).
+# Docker analogue of the SLURM run-napari-dev.sh: no Singularity/SIF-staging/
+# module-load (Docker's image cache replaces them), but keeps the persistent numba
+# cache so napari's label colormap JIT-compiles once (else "Show masks" freezes on
+# every start). Reads gs:// zarr through the VM's attached service account.
 #
-# Build once on the VM:   docker build -f Dockerfile.gcp -t napari-gcp:dev .
-# Then:                    ./run-napari-gcp.sh
-# Reach it from your Mac with an IAP SSH -L 9877 tunnel (printed at the end).
+# Build once:   docker build -f Dockerfile.gcp --build-arg VERSION=$(git describe --always --dirty --match 'v*') -t napari-gcp:dev .
+# Then:         bash run-napari-gcp.sh
+# Site values (BRIEFLOW_OUTPUT, PLATE, the tunnel hint's PROJECT / ZONE / VM) live in
+# ~/.config/napari-ops/viewer.env; see datasets/example.env for the keys.
 set -euo pipefail
+
+REPO_DATASETS=$(dirname "$0")/datasets
+
+# >>> config (same rules in run-napari-dev.sh; tests: test_dataset_profiles.py)
+# Precedence: the environment > the DATASET profile > the user config file
+# (NAPARI_OPS_ENV, default ~/.config/napari-ops/viewer.env) > built-in defaults.
+# Files are sourced with allexport; restoring the snapshot of the environment after
+# each file is what lets a variable set on the command line win.
+_ENV_SNAPSHOT=$(export -p)
+_CFG=${NAPARI_OPS_ENV:-$HOME/.config/napari-ops/viewer.env}
+if [ -f "$_CFG" ]; then
+  set -a; . "$_CFG"; set +a; eval "$_ENV_SNAPSHOT"
+elif [ -n "${NAPARI_OPS_ENV:-}" ]; then
+  echo "$(basename "$0"): NAPARI_OPS_ENV=$NAPARI_OPS_ENV does not exist" >&2; exit 1
+fi
+# DATASET: a path (contains / or ends in .env), else ~/.config/napari-ops/datasets/<name>.env,
+# else the repo's datasets/<name>.env (REPO_DATASETS, set by each launcher).
+if [ -n "${DATASET:-}" ]; then
+  case "$DATASET" in
+    */*|*.env) PROFILE=$DATASET ;;
+    *) PROFILE=$HOME/.config/napari-ops/datasets/$DATASET.env
+       [ -f "$PROFILE" ] || PROFILE=${REPO_DATASETS:-.}/$DATASET.env ;;
+  esac
+  [ -f "$PROFILE" ] || { echo "$(basename "$0"): no dataset profile for DATASET=$DATASET (tried a path, ~/.config/napari-ops/datasets/, ${REPO_DATASETS:-.}/)" >&2; exit 1; }
+  set -a; . "$PROFILE"; set +a; eval "$_ENV_SNAPSHOT"
+fi
+unset _ENV_SNAPSHOT _CFG
+# <<< config
 
 IMAGE=${IMAGE:-napari-gcp:dev}
 CONTAINER=${CONTAINER:-napari-viewer}
 PORT=${PORT:-9877}
-ZONE=${ZONE:-us-central1-c}
-PROJECT=${PROJECT:-uab-pmi-bdf}
-VM=${VM:-napari-viewer}
-
-# Dataset profile (datasets/<name>.env in this checkout): DATASET=big1 fills
-# BRIEFLOW_OUTPUT / PLATE / WELL / PHE_CHANNEL_LABELS for that run; variables already
-# set in the environment win, and the defaults below cover whatever is still unset
-# (so no DATASET == tdp-gws, the historical behavior).
-if [ -n "${DATASET:-}" ]; then
-  PROFILE=$(dirname "$0")/datasets/$DATASET.env
-  [ -f "$PROFILE" ] || { echo "No dataset profile at $PROFILE"; exit 1; }
-  . "$PROFILE"
-fi
-# Bucket path the viewer derives all modalities from (gs:// => GCS mode).
-BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT:-gs://broad-brieflow-output-us-c1/260827/brieflow_output}
-# One plate knob (#11): PLATE=5 ./run-napari-gcp.sh loads phenotype/aligned_5 +
-# sbs/aligned_5 + merge/parquets/5 together. Run 260827 has plates 4 and 5.
-# Explicit PHE_ZARR / SBS_ZARR / MERGE_PARQUET still override individually;
-# sync_viewer tolerates the SBS store or merge table being absent (and now warns).
-PLATE=${PLATE:-4}
+need() { [ -n "${!1:-}" ] || { echo "run-napari-gcp.sh: $1 is not set; $2" >&2; exit 1; }; }
+# Bucket path (gs:// => GCS mode) or directory the viewer derives all modalities from.
+need BRIEFLOW_OUTPUT "set it in ~/.config/napari-ops/viewer.env, a DATASET profile, or the environment"
+# One plate knob (#11): PLATE=5 bash run-napari-gcp.sh loads phenotype/aligned_5 +
+# sbs/aligned_5 + merge/parquets/5 together. Explicit PHE_ZARR / SBS_ZARR /
+# MERGE_PARQUET still override individually; sync_viewer tolerates the SBS store or
+# merge table being absent (and warns).
+need PLATE "the aligned plate index to open first (phenotype/aligned_<PLATE>.zarr)"
 PHE_ZARR=${PHE_ZARR:-${BRIEFLOW_OUTPUT}/phenotype/aligned_${PLATE}.zarr}
 SBS_ZARR=${SBS_ZARR:-${BRIEFLOW_OUTPUT}/sbs/aligned_${PLATE}.zarr}
 WELL=${WELL:-A/1}
-# Phenotype channel names for the picker, from the brieflow analysis config
-# (broad-tdp-gws analysis/config/config*.yml -> preprocess.phenotype_channels_metadata,
-# index order). Same markers on every plate of this screen. Override per run.
 # #53: channel names come from the acquisition metadata; set PHE_CHANNEL_LABELS only to override.
 PHE_CHANNEL_LABELS=${PHE_CHANNEL_LABELS:-}
 _ROW=${WELL%/*}; _COL=${WELL#*/}
@@ -100,7 +114,7 @@ if [ "${PREFLIGHT:-0}" = "1" ]; then
   docker run --rm --entrypoint python3 \
       -e "BRIEFLOW_OUTPUT=${BRIEFLOW_OUTPUT}" -e "PLATE=${PLATE}" -e "WELL=${WELL}" \
       -e "PHE_ZARR=${PHE_ZARR}" -e "SBS_ZARR=${SBS_ZARR}" -e "MERGE_PARQUET=${MERGE_PARQUET}" \
-      -e "PHE_CHANNEL_LABELS=${PHE_CHANNEL_LABELS}" "${DATA_MOUNT[@]}" \
+      -e "PHE_CHANNEL_LABELS=${PHE_CHANNEL_LABELS}" ${DATA_MOUNT[@]+"${DATA_MOUNT[@]}"} \
       "$IMAGE" -u /workspace/check_dataset.py ${PREFLIGHT_TILE:+--tile "$PREFLIGHT_TILE"} \
     || { echo "Preflight FAILED; container not started (set PREFLIGHT=0 to skip)"; exit 2; }
 fi
@@ -124,14 +138,14 @@ docker run -d --name "$CONTAINER" \
     -v "${NUMBA_CACHE}:/cache/numba" \
     -e "NAPARI_STYLE_PRESETS=/presets" \
     -v "${STYLE_PRESETS}:/presets" \
-    "${POINTS_ENV[@]}" \
-    "${DATA_MOUNT[@]}" \
+    ${POINTS_ENV[@]+"${POINTS_ENV[@]}"} \
+    ${DATA_MOUNT[@]+"${DATA_MOUNT[@]}"} \
     "$IMAGE" /bin/sh -c "$XPRA_CMD"
 
 echo "Started $CONTAINER on 127.0.0.1:${PORT}  (dataset ${DATASET:-default}: $BRIEFLOW_OUTPUT plate $PLATE well $WELL)."
 echo "Follow startup:  docker logs -f ${CONTAINER}"
 echo
 echo "Tunnel from your Mac (separate terminal):"
-echo "  gcloud compute ssh ${VM} --project=${PROJECT} --zone=${ZONE} \\"
+echo "  gcloud compute ssh ${VM:-<vm>} --project=${PROJECT:-<project>} --zone=${ZONE:-<zone>} \\"
 echo "      --tunnel-through-iap -- -N -L ${PORT}:localhost:${PORT}"
 echo "Then open http://localhost:${PORT}"

@@ -9,7 +9,7 @@ Content verified against commit {{ documented_commit }}
 The two lines differ once the branch moves past the verified commit; that is expected, and the second line is bumped by hand only after the GUI chapter has been re-checked.
 
 :::{warning}
-**Internal runbook.** These pages use the lab's real identifiers so commands can be pasted as-is. Before publishing anywhere public, scrub: Cheaha paths under `/data/project/pmigroup/...` and `/data/user/cspeters/...`; the user name `cspeters`; the bucket `gs://broad-brieflow-output-us-c1`; the GCP project `uab-pmi-bdf` and zone `us-central1-c`; the VM name `napari-viewer`.
+**Internal runbook.** These pages use the lab's real identifiers so commands can be pasted as-is. The launchers and the viewer carry no site defaults; site values live in each machine's `~/.config/napari-ops/viewer.env` (chapter 2, Configuration). Identifiers still named in these pages, to review before publishing anywhere public: the Cheaha group path `/data/project/pmigroup`; the bucket `gs://broad-brieflow-output-us-c1`; the GCP project `uab-pmi-bdf` and zone `us-central1-c`; the VM name `napari-viewer`.
 :::
 
 ```{toctree}

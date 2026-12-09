@@ -27,9 +27,10 @@ or `make -C docs html` after `pip install -r docs/requirements.txt`, then open `
 | `bench_well_points.py` | Benchmark for the whole-well points layer |
 | `_check.py` | Headless check of the ngio data-access path (no display needed) |
 | `Dockerfile.gcp` | The GCP image: napari-xpra base + zarr/GCS stack + the viewer |
-| `run-napari-gcp.sh` | Docker launcher for the `napari-viewer` VM; owns the launch-time defaults |
+| `run-napari-gcp.sh` | Docker launcher for the `napari-viewer` VM; site values come from `~/.config/napari-ops/viewer.env` |
 | `run-napari-dev.sh`, `napari-dev.sh` | Cheaha SLURM batch script and its one-command wrapper (secondary, see the docs) |
-| `datasets/` | Dataset profiles (`big1.env`, `tdp-gws.env`): data root, plate, well, channel names; `DATASET=<name>` makes either launcher source one |
+| `datasets/example.env` | Template for the per-machine config `~/.config/napari-ops/viewer.env` and for dataset profiles (`~/.config/napari-ops/datasets/<name>.env`, selected with `DATASET=<name>`) |
+| `constraints-gcp.txt` | Exact Python package versions for `Dockerfile.gcp`, so a rebuild reproduces the running image |
 | `fixtures/` | Placement fixture and brieflow's reference values for plate 4 A/1 |
 | `test_*.py` | Test suite (`python -m pytest -q`, needs napari and ngio) |
 

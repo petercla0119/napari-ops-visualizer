@@ -3,8 +3,8 @@ import subprocess
 from pathlib import Path
 
 project = "napari-ops-visualizer"
-author = "Claire Peterson"
-copyright = "2026, Claire Peterson"
+author = "napari-ops-visualizer contributors"
+copyright = "2026, napari-ops-visualizer contributors"
 # The commit every page's content was checked against. Bump deliberately, after
 # re-verifying chapter 4 against the then-current viewer; the build-time
 # `release` below drifts on its own as the branch moves.

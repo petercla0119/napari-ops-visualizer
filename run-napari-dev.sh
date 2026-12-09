@@ -7,33 +7,86 @@
 #SBATCH --partition=short
 #SBATCH --output=napari_dev_%j.log
 # ----------------------------------------------------------------------
-# DEV napari box. Fully isolated from the prod napari job:
-#   job-name napari-dev | port 9877 | own .sif | napari_dev_* files
-# Connect from your laptop, then open http://localhost:9877 in Chrome.
+# napari viewer under SLURM + Singularity/Apptainer (Cheaha dev box and any
+# similar cluster). Edit the #SBATCH lines above for your site (partition, time),
+# or override them on the sbatch command line.
+#
+# Site values come from ~/.config/napari-ops/viewer.env (or NAPARI_OPS_ENV);
+# see datasets/example.env. Required: NAPARI_DIR, NAPARI_SIF, BRIEFLOW_OUTPUT.
+#   NAPARI_DIR       work dir: connect files, numba cache, default viewer at code/sync_viewer.py
+#   NAPARI_SIF       the napari-xpra .sif image
+#   NAPARI_BINDS     comma list of host paths bind-mounted into the container
+#   NAPARI_MODULES   module(s) to load for singularity, e.g. Singularity/3.5.2-GCC-5.4.0-2.26
+#   NAPARI_LOGIN_HOST login host printed in the tunnel line
+#
+# Isolation from any other napari job: own job name, port, connect file, runtime dir.
+# A second viewer next to the first:
+#   DATASET=big1 PORT=9879 VIEWER=/path/to/other-checkout/sync_viewer.py \
+#     sbatch --job-name=napari-big1 --output=napari_big1_%j.log run-napari-dev.sh
+# Access control (opt-in): XPRA_BIND=127.0.0.1 binds the session to the node's
+# loopback (tunnel to localhost on the node); XPRA_PASSWORD_FILE=<file> makes the
+# browser ask for the password in that file. The default 0.0.0.0, no password, is
+# reachable by any user who can reach the node.
 # ----------------------------------------------------------------------
-DEV=/data/user/$USER/napari-dev
-DATA=/data/project/pmigroup
-# Port and viewer are knobs so a second viewer (another checkout / dataset) can run
-# next to the dev box: PORT=9879 VIEWER=.../code-big1/sync_viewer.py \
-#   sbatch --job-name=napari-big1 --output=napari_big1_%j.log run-napari-dev.sh
-# The connect file follows the job name, so the dev box's files are never touched.
-PORT=${PORT:-9877}
-VIEWER=${VIEWER:-$DEV/code/sync_viewer.py}
-# Dataset profile (datasets/<name>.env next to the viewer): BRIEFLOW_OUTPUT, PLATE,
-# WELL, PHE_CHANNEL_LABELS defaults for that run; anything already set wins.
+
+# >>> config (same rules in run-napari-gcp.sh; tests: test_dataset_profiles.py)
+# Precedence: the environment > the DATASET profile > the user config file
+# (NAPARI_OPS_ENV, default ~/.config/napari-ops/viewer.env) > built-in defaults.
+# Files are sourced with allexport; restoring the snapshot of the environment after
+# each file is what lets a variable set on the command line win.
+_ENV_SNAPSHOT=$(export -p)
+_CFG=${NAPARI_OPS_ENV:-$HOME/.config/napari-ops/viewer.env}
+if [ -f "$_CFG" ]; then
+  set -a; . "$_CFG"; set +a; eval "$_ENV_SNAPSHOT"
+elif [ -n "${NAPARI_OPS_ENV:-}" ]; then
+  echo "run-napari-dev.sh: NAPARI_OPS_ENV=$NAPARI_OPS_ENV does not exist" >&2; exit 1
+fi
+need() { [ -n "${!1:-}" ] || { echo "run-napari-dev.sh: $1 is not set; $2" >&2; exit 1; }; }
+need NAPARI_DIR "set it in ~/.config/napari-ops/viewer.env (work dir for connect files and caches)"
+# The repo's own profiles sit next to the viewer (sbatch runs a spooled copy of this
+# script, so $0 does not point into the checkout).
+VIEWER=${VIEWER:-$NAPARI_DIR/code/sync_viewer.py}
+REPO_DATASETS=$(dirname "$VIEWER")/datasets
+# DATASET: a path (contains / or ends in .env), else ~/.config/napari-ops/datasets/<name>.env,
+# else the repo's datasets/<name>.env.
 if [ -n "${DATASET:-}" ]; then
-  PROFILE=$(dirname "$VIEWER")/datasets/$DATASET.env
-  [ -f "$PROFILE" ] || { echo "No dataset profile at $PROFILE"; exit 1; }
-  . "$PROFILE"
+  case "$DATASET" in
+    */*|*.env) PROFILE=$DATASET ;;
+    *) PROFILE=$HOME/.config/napari-ops/datasets/$DATASET.env
+       [ -f "$PROFILE" ] || PROFILE=$REPO_DATASETS/$DATASET.env ;;
+  esac
+  [ -f "$PROFILE" ] || { echo "run-napari-dev.sh: no dataset profile for DATASET=$DATASET (tried a path, ~/.config/napari-ops/datasets/, $REPO_DATASETS/)" >&2; exit 1; }
+  set -a; . "$PROFILE"; set +a; eval "$_ENV_SNAPSHOT"
+fi
+unset _ENV_SNAPSHOT _CFG
+# <<< config
+
+need NAPARI_SIF "set it in ~/.config/napari-ops/viewer.env (path to the napari-xpra .sif)"
+need BRIEFLOW_OUTPUT "set it in ~/.config/napari-ops/viewer.env, a DATASET profile, or the environment"
+PORT=${PORT:-9877}
+XPRA_BIND=${XPRA_BIND:-0.0.0.0}
+
+# Thread caps: numpy/OpenBLAS otherwise start one thread per node core, ignoring
+# --cpus-per-task. One viewer process, so the cap is the whole allocation.
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-${SLURM_CPUS_PER_TASK:-8}}
+export MKL_NUM_THREADS=${MKL_NUM_THREADS:-$OMP_NUM_THREADS}
+export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-$OMP_NUM_THREADS}
+export NUMEXPR_MAX_THREADS=${NUMEXPR_MAX_THREADS:-$OMP_NUM_THREADS}
+# Version shown in the viewer's log and window title: the checkout the viewer runs
+# from (cd first: git 1.8 on some clusters has no -C).
+if [ -z "${NAPARI_OPS_VERSION:-}" ]; then
+  NAPARI_OPS_VERSION=$(cd "$(dirname "$VIEWER")" 2>/dev/null && git describe --always --dirty --match 'v*' 2>/dev/null)
+  export NAPARI_OPS_VERSION=${NAPARI_OPS_VERSION:-unknown}
 fi
 # Singularity passes the host environment through; mirror as SINGULARITYENV_ too so
 # a --cleanenv or a future image cannot drop them.
-for v in BRIEFLOW_OUTPUT PLATE WELL PHE_CHANNEL_LABELS PHE_ZARR SBS_ZARR MERGE_PARQUET; do
-  [ -n "${!v:-}" ] && export "SINGULARITYENV_$v=${!v}"
+for v in BRIEFLOW_OUTPUT PLATE WELL PHE_CHANNEL_LABELS PHE_ZARR SBS_ZARR MERGE_PARQUET \
+         OMP_NUM_THREADS MKL_NUM_THREADS OPENBLAS_NUM_THREADS NUMEXPR_MAX_THREADS NAPARI_OPS_VERSION; do
+  [ -n "${!v:-}" ] && export "$v" "SINGULARITYENV_$v=${!v}"
 done
 
-export SINGULARITY_CACHEDIR=/data/user/$USER/.singularity/cache
-export SINGULARITY_TMPDIR=/data/user/$USER/.singularity/tmp
+export SINGULARITY_CACHEDIR=${SINGULARITY_CACHEDIR:-$NAPARI_DIR/.singularity/cache}
+export SINGULARITY_TMPDIR=${SINGULARITY_TMPDIR:-$NAPARI_DIR/.singularity/tmp}
 unset LD_PRELOAD
 unset DISPLAY
 # Per-job runtime dir so a dev job never collides with prod's shared one.
@@ -45,17 +98,18 @@ mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 # codegen that blocks the Qt loop for ~tens of s — the "freeze" on first
 # "Show masks") on EVERY job start. A writable, persistent cache dir makes it
 # compile once, ever. See the load-perf design note in Obsidian.
-export NUMBA_CACHE_DIR=/data/user/$USER/napari-dev/.numba_cache
+export NUMBA_CACHE_DIR=$NAPARI_DIR/.numba_cache
 export SINGULARITYENV_NUMBA_CACHE_DIR=$NUMBA_CACHE_DIR   # ensure it reaches inside the container
 mkdir -p "$NUMBA_CACHE_DIR"
 
-module load Singularity/3.5.2-GCC-5.4.0-2.26
+for m in ${NAPARI_MODULES//,/ }; do module load "$m"; done
+command -v singularity >/dev/null || { echo "run-napari-dev.sh: singularity not found; set NAPARI_MODULES in ~/.config/napari-ops/viewer.env" >&2; exit 1; }
 
 # Stage the container onto node-local disk. Reading the squashfs .sif over GPFS
 # makes napari/Qt startup crawl (~16 MB/s, page-cache thrashing -> the GUI window
 # can take 10+ min to appear). Copying to /local (node SSD) once makes container
 # reads local. Falls back to the GPFS .sif if staging fails.
-SIF=$DEV/napari-xpra-dev.sif
+SIF=$NAPARI_SIF
 LOCAL_DIR=/local/$USER
 if mkdir -p "$LOCAL_DIR" 2>/dev/null && cp "$SIF" "$LOCAL_DIR/napari-dev-$SLURM_JOB_ID.sif" 2>/dev/null; then
   SIF=$LOCAL_DIR/napari-dev-$SLURM_JOB_ID.sif
@@ -65,16 +119,28 @@ else
   echo "WARN: could not stage to /local; reading .sif from GPFS (slow startup)"
 fi
 
+BINDS=()
+for b in ${NAPARI_BINDS//,/ }; do BINDS+=(-B "$b:$b"); done
+AUTH=()
+if [ -n "${XPRA_PASSWORD_FILE:-}" ]; then
+  [ -r "$XPRA_PASSWORD_FILE" ] || { echo "run-napari-dev.sh: XPRA_PASSWORD_FILE=$XPRA_PASSWORD_FILE is not readable" >&2; exit 1; }
+  AUTH=(--tcp-auth="file:filename=$XPRA_PASSWORD_FILE")   # xpra 3.x-6.x syntax
+fi
+
 NODE=$(hostname)
-CONNECT_FILE=$DEV/${SLURM_JOB_NAME//-/_}_connect_${SLURM_JOB_ID}.txt   # napari_dev_connect_<id> for the dev box
+LOGIN=${NAPARI_LOGIN_HOST:-<login-host>}
+if [ "$XPRA_BIND" = "0.0.0.0" ]; then TUNNEL="ssh -L ${PORT}:${NODE}:${PORT} ${USER}@${LOGIN}"
+else TUNNEL="ssh -L ${PORT}:localhost:${PORT} -J ${USER}@${LOGIN} ${USER}@${NODE}"; fi
+CONNECT_FILE=$NAPARI_DIR/${SLURM_JOB_NAME//-/_}_connect_${SLURM_JOB_ID}.txt   # napari_dev_connect_<id> for the dev box
 cat > "$CONNECT_FILE" << EOF
 ============================================================
  napari ${SLURM_JOB_NAME} on node: $NODE   (job $SLURM_JOB_ID)   port $PORT   dataset ${DATASET:-default}
+ napari-ops-visualizer ${NAPARI_OPS_VERSION}${XPRA_PASSWORD_FILE:+   (password required)}
 
  STEP 1 - On your LAPTOP:
-   ssh -L ${PORT}:${NODE}:${PORT} ${USER}@cheaha.rc.uab.edu
+   ${TUNNEL}
  Jump-host form if that refuses:
-   ssh -L ${PORT}:localhost:${PORT} -J cheaha ${USER}@${NODE}
+   ssh -L ${PORT}:localhost:${PORT} -J ${USER}@${LOGIN} ${USER}@${NODE}
 
  STEP 2 - Open in Chrome:
    http://localhost:${PORT}
@@ -92,4 +158,4 @@ else
   CMD="python3 -u $VIEWER"
 fi
 
-singularity exec   -B /data/user/$USER:/data/user/$USER   -B $DATA:$DATA   $SIF   xpra start     --bind-tcp=0.0.0.0:$PORT     --html=on     --exit-with-client=no     --exit-with-children=no     --daemon=no     --resize-display=no     --dpi=96     --start="$CMD"
+singularity exec "${BINDS[@]}" "$SIF" xpra start --bind-tcp="$XPRA_BIND:$PORT" "${AUTH[@]}" --html=on --exit-with-client=no --exit-with-children=no --daemon=no --resize-display=no --dpi=96 --start="$CMD"

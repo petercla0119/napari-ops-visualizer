@@ -334,3 +334,9 @@ def test_real_big1_fixture():
     assert rep.ok, str(rep)
     assert "PHE_SHAPE" in rep.codes("PASS") and "SBS_SHAPE" in rep.codes("PASS") and "CH_LABELS" in rep.codes("PASS"), str(rep)
     assert "MERGE_MISSING" in rep.codes("WARN")          # the fixture ships images only
+
+
+def test_env_paths_require_brieflow_output(monkeypatch):
+    monkeypatch.delenv("BRIEFLOW_OUTPUT", raising=False)
+    with pytest.raises(SystemExit, match="BRIEFLOW_OUTPUT is not set"):
+        cd._env_paths()

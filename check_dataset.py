@@ -6,7 +6,7 @@ per-file overrides), opens one phenotype tile, one SBS site and the merge table,
 one line per check: PASS, WARN (the viewer degrades, as documented in chapter 1) or FAIL
 (something will be wrong or empty). Exit status 1 on any FAIL.
 
-    DATASET=big1 python3 check_dataset.py                 # after sourcing datasets/big1.env
+    set -a; . ~/.config/napari-ops/datasets/big1.env; set +a; python3 check_dataset.py   # a profile's values
     python3 check_dataset.py --tile 100 --sample 2000     # a tile with matches; cells to sample
 
 Needs numpy, pandas, pyarrow, zarr, fsspec (gcsfs for gs://) and placement.py; not napari or
@@ -430,7 +430,9 @@ def run_checks(base, plate, well, phe_zarr, sbs_zarr, merge_parquet, placement_p
 
 def _env_paths():
     """The same derivation as sync_viewer's startup block, without importing napari."""
-    base = os.environ.get("BRIEFLOW_OUTPUT", "/data/project/pmigroup/claire-ops/analysis/big1_analysis/1.5.0/test-brieflow-analysis/analysis/brieflow_output").rstrip("/")
+    base = os.environ.get("BRIEFLOW_OUTPUT", "").rstrip("/")
+    if not base:
+        raise SystemExit("BRIEFLOW_OUTPUT is not set: point it at a brieflow_output directory or gs:// path")
     gcs = base.startswith("gs://")
     plate = os.environ.get("PLATE") or ("4" if gcs else "1")
     well = os.environ.get("WELL", "A/1"); row, col = well.split("/")

@@ -129,7 +129,7 @@ class _V:
 
 
 def test_sbs_stack_is_translucent_and_phe_stays_additive():
-    """#84 (Claire's call): overlapping SBS sites are drawn translucent, so the
+    """#84: overlapping SBS sites are drawn translucent, so the
     later site covers the earlier one instead of adding to it; PHE keeps additive.
     The stack is not clipped (zeros would be opaque black under translucent)."""
     cyc = da.from_array(np.full((1, 2, 3, 4, 4), 7, dtype="uint16"), chunks=-1)
