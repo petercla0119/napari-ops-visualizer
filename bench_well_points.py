@@ -18,7 +18,7 @@ Variants:
 
 Run on the VM (data from the bucket, PYTHONPATH so the image's sync_viewer is used):
   docker run --rm --entrypoint bash -e PYTHONPATH=/workspace \
-    -e BRIEFLOW_OUTPUT=gs://broad-brieflow-output-us-c1/260827/brieflow_output \
+    -e BRIEFLOW_OUTPUT=gs://<your-bucket>/<run>/brieflow_output \
     -v "$PWD":/bench napari-gcp:dev -c \
     'Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 & sleep 1; DISPLAY=:99 python -u /bench/bench_well_points.py 50000 100000 200000 400000 all'
 """

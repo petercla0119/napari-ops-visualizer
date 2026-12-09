@@ -8,8 +8,9 @@ Runs against the napari-xpra dev container on Cheaha (ngio 0.5.12).
 
 Usage:
     python sync_viewer.py
-Env overrides (optional):
-    BRIEFLOW_OUTPUT   path to the brieflow_output dir
+Env (BRIEFLOW_OUTPUT required, the rest optional):
+    BRIEFLOW_OUTPUT   brieflow_output directory or gs:// path
+    NAPARI_OPS_VERSION version shown in the log and window title (set by the image / launcher)
     PLATE             aligned plate index N: phenotype/aligned_N + sbs/aligned_N +
                       merge/parquets/N together (default 4 on GCS, 1 locally);
                       PHE_ZARR / SBS_ZARR / MERGE_PARQUET still override individually
@@ -40,15 +41,11 @@ from ngio.utils import NgioFileNotFoundError
 from magicgui.widgets import CheckBox, ComboBox, Container, Label, LineEdit, PushButton, RadioButtons, Select
 
 # ── paths ──────────────────────────────────────────────────────────────────────
-# ponytail: env-overridable default instead of a config framework — YAGNI until a
-# second dataset actually needs it. A gs:// BRIEFLOW_OUTPUT switches the viewer to
-# reading brieflow output straight from a GCS bucket (see run-napari-gcp.sh); any
-# other value is a local/Cheaha filesystem path (the original behavior).
-RAW_BASE = os.environ.get(
-    "BRIEFLOW_OUTPUT",
-    "/data/project/pmigroup/claire-ops/analysis/big1_analysis/1.5.0/"
-    "test-brieflow-analysis/analysis/brieflow_output",
-)
+# BRIEFLOW_OUTPUT has no default: the launchers fill it from the user's config or a
+# DATASET profile, and __main__ refuses to start without it. A gs:// value switches
+# the viewer to reading brieflow output straight from a GCS bucket (see
+# run-napari-gcp.sh); any other value is a filesystem path.
+RAW_BASE = os.environ.get("BRIEFLOW_OUTPUT", "")
 IS_GCS = RAW_BASE.startswith("gs://")
 WELL = os.environ.get("WELL", "A/1")
 _MW_ROW, _MW_COL = WELL.split("/")
@@ -220,7 +217,7 @@ def _discover_wells(phe_zarr, fs=None) -> list[str]:
 
 def _well_choices(base, plate, wells, is_gcs, fs=None) -> list:
     """#92: (label, value) pairs for the Well box; a well without a merge table is
-    listed too (Claire, 2026-11-05) and marked, since it opens but has no matches.
+    listed too (2026-11-05) and marked, since it opens but has no matches.
     A well without a positions placement is marked as well: its SBS sites can only
     be shown unregistered, at native scale (run 260827 has the placement for plate
     4 A/1 only; the brieflow positions chain writes it per well)."""
@@ -800,7 +797,7 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=
         pyramids if multiscale else pyramids[0],
         name=_layer_name(tag, field),
         colormap="gray",
-        # #84 (Claire): SBS sites are drawn translucent so where two sites
+        # #84: SBS sites are drawn translucent so where two sites
         # overlap the later one simply covers the earlier — no doubled strip.
         # PHE stays additive. Lower the SBS layer opacity to see PHE through it.
         blending="translucent" if kind == "SBS" else "additive",
@@ -1887,7 +1884,7 @@ class _ViewportPoints:
         # Atomic from vispy's point of view: napari re-slices the new data lazily
         # (async under the Qt loop), while a face_color/features assignment makes
         # the vispy layer redraw at once with the OLD in-view index list → "index N
-        # is out of bounds for axis 0 with size N" (seen by Claire on Next hit,
+        # is out of bounds for axis 0 with size N" (seen on Next hit,
         # 2026-10-21). Block every emitter the vispy layer listens to while the
         # three fields change, then one refresh re-slices and redraws consistently.
         blockers = [layer.events.blocker_all()]
@@ -2052,7 +2049,7 @@ def _add_tile_gene_layer(viewer, gene, hits, field):
         layer = viewer.add_points(
             sub[["i_0", "j_0"]].to_numpy(dtype=float),
             name=_layer_name(f"{_GENE_LAYER_PREFIX}{str(gene).strip().upper()}", field, tag_kind="PHE"),
-            symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
+            symbol="cross",   # 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
             size=_GENE_POINT_SIZE,   # #156 (was 2x the matches size, #85); the slider adjusts
@@ -2081,7 +2078,7 @@ def _add_gene_layer(viewer, gene, df, placement, canvas, on_cell=None):
             coords,
             name=f"{_GENE_LAYER_PREFIX}{str(gene).strip().upper()}",
             features=feats,
-            symbol="cross",   # Claire 2026-10-21: cross, not ring; the dropdown can still change it
+            symbol="cross",   # 2026-10-21: cross, not ring; the dropdown can still change it
             face_color="yellow",
             border_color="yellow",
             size=_GENE_POINT_SIZE,   # #156 (was 3x the matches size, #85); the slider adjusts
@@ -2429,7 +2426,7 @@ def _warm_qt(app=None) -> bool:
 # the default font; the status label wraps. Tune here.
 _DOCK_WIDTH = 260        # initial dock width (#45); the splitter can drag it either way since #141
 _DOCK_MIN_WIDTH = 180    # #141: narrowest the dock can be dragged to
-_CHANNEL_LIST_ROWS = 5   # visible rows of the channel picker before it scrolls (4 -> 5, Claire 2026-11-06)
+_CHANNEL_LIST_ROWS = 5   # visible rows of the channel picker before it scrolls (4 -> 5, 2026-11-06)
 _GENE_LIST_ROWS = 6      # visible rows of the gene suggestion list (#74)
 
 
@@ -2545,7 +2542,7 @@ class FieldNavigator(Container):
                              tooltip="Plates with a phenotype aligned zarr under BRIEFLOW_OUTPUT")
         self._well = Select(label="Well", choices=[(WELL, WELL)], allow_multiple=False,
                             tooltip="Wells in the plate's zarr; '(no merge table)' / '(no SBS registration)' mark what is missing")
-        _single_select(self._plate, rows=3)      # three visible rows each, the rest scroll (Claire, 2026-11-06)
+        _single_select(self._plate, rows=3)      # three visible rows each, the rest scroll (2026-11-06)
         _single_select(self._well, rows=3)
         _set_pick(self._plate, _PLATE)          # the constructor's value= rejects a list in magicgui 0.10.2; set after
         _set_pick(self._well, WELL)
@@ -2591,7 +2588,7 @@ class FieldNavigator(Container):
         self._preset = LineEdit(label="Preset", tooltip="Name of the style preset to export or import")
         # #144: the saved presets as a dropdown (refreshed after Export) and what the picked
         # one covers in the status line. Import applies the whole preset (the Load scope
-        # radio was dropped at Claire's request, 2026-11-05).
+        # radio was dropped on request, 2026-11-05).
         self._preset_pick = ComboBox(label="Saved", choices=_preset_names, nullable=True, value=None,
                                      tooltip="Saved presets in the presets folder; picking one fills the name box")
         self._export = PushButton(text="Export style", tooltip="Save the current channel colormaps, contrast and gamma under this preset name")
@@ -2771,7 +2768,7 @@ class FieldNavigator(Container):
         """Open the selected plate and well in place of the current one (#92): reopen
         the stores, rebind the per-well paths and caches, reset the per-well state
         (whole-well mode, gene query, counts, prefetch), refresh the channel names,
-        load field 0. The Lock channel style store is kept (Claire, 2026-11-05) so a
+        load field 0. The Lock channel style store is kept (2026-11-05) so a
         tuned look follows the user within and across plates."""
         plate, well = _first(self._plate.value) or "", _first(self._well.value) or ""
         if "/" not in well:
@@ -3791,7 +3788,17 @@ class FieldNavigator(Container):
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
+def app_version():
+    """Release or checkout the viewer runs from: the image's build argument or the
+    HPC launcher's `git describe`, via NAPARI_OPS_VERSION; "dev" when run by hand."""
+    return os.environ.get("NAPARI_OPS_VERSION") or "dev"
+
+
 if __name__ == "__main__":
+    print(f"napari-ops-visualizer {app_version()}")
+    if not RAW_BASE:
+        raise SystemExit("BRIEFLOW_OUTPUT is not set: point it at a brieflow_output "
+                         "directory or gs:// path (see datasets/example.env)")
     print("Opening plates...")
     phe_well = _open_well(PHE_ZARR, WELL)
     # SBS is optional: a GCS run may lack a matching sbs zarr, and the SBS cycle
@@ -3825,7 +3832,7 @@ if __name__ == "__main__":
     ch_labels, ch_colors = _channel_display(PHE_ZARR, field0_url, n_channels, metadata_parquet=PHE_METADATA_PARQUET)
     print(f"Channels: {ch_labels}")
 
-    viewer = napari.Viewer(title="brieflow sync viewer")
+    viewer = napari.Viewer(title=f"brieflow sync viewer {app_version()}")
     if os.environ.get("NAPARI_DRAW_TRACE"):
         # Diagnosis for the swrast segfaults in glDrawArrays: name the visual and its
         # layer on every leaf draw, so the last line before "Fatal Python error" says

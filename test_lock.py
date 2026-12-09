@@ -166,7 +166,7 @@ def test_ticking_lock_captures_the_current_overlay_layers():
     assert nav._style_lock.styles == {} and nav._style_lock.on is False
 
 
-# ── 4. the slider range travels with the limits (Claire's browser check 2026-10-29) ──
+# ── 4. the slider range travels with the limits (browser check 2026-10-29) ──
 def test_lock_remembers_the_slider_range_and_reapplies_it():
     """napari sets contrast_limits_range = contrast_limits when limits are passed
     explicitly, so a rebuilt layer's slider sat at both ends and read as 'reset'

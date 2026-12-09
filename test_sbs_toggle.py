@@ -57,7 +57,7 @@ def test_first_tick_builds_and_second_tick_only_flips_visibility(monkeypatch):
 
 
 def test_retick_rebuilds_when_the_sbs_image_was_deleted_but_masks_remain(monkeypatch):
-    # Claire's path: masks on, SBS on, delete `SBS` + `SBS matches`, untick, re-tick.
+    # Reported path: masks on, SBS on, delete `SBS` + `SBS matches`, untick, re-tick.
     viewer = _Viewer(["PHE [tile 443]", "PHE cells [tile 443]", "SBS cells [site 135]", "SBS nuclei [site 135]"])
     nav, calls = _nav(viewer, monkeypatch, masks=True)
     nav._toggle_sbs(False)
