@@ -5,7 +5,7 @@
 # cache so napari's label colormap JIT-compiles once (else "Show masks" freezes on
 # every start). Reads gs:// zarr through the VM's attached service account.
 #
-# Build once:   docker build -f Dockerfile.gcp --build-arg VERSION=$(git describe --always --dirty) -t napari-gcp:dev .
+# Build once:   docker build -f Dockerfile.gcp --build-arg VERSION=$(git describe --always --dirty --match 'v*') -t napari-gcp:dev .
 # Then:         bash run-napari-gcp.sh
 # Site values (BRIEFLOW_OUTPUT, PLATE, the tunnel hint's PROJECT / ZONE / VM) live in
 # ~/.config/napari-ops/viewer.env; see datasets/example.env for the keys.

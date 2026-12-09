@@ -26,7 +26,7 @@ WORKDIR /workspace
 COPY sync_viewer.py placement.py check_dataset.py /workspace/
 
 # Version printed at startup and shown in the window title:
-#   docker build -f Dockerfile.gcp --build-arg VERSION=$(git describe --always --dirty) -t napari-gcp:dev .
+#   docker build -f Dockerfile.gcp --build-arg VERSION=$(git describe --always --dirty --match 'v*') -t napari-gcp:dev .
 ARG VERSION=dev
 ENV NAPARI_OPS_VERSION=$VERSION
 

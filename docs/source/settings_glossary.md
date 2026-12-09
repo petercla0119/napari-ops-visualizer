@@ -17,7 +17,7 @@ Every knob is an environment variable, read either by `sync_viewer.py` inside th
 | `WELL_IMAGE_ZARR` | `<BRIEFLOW_OUTPUT>/merge/images/<PLATE>/<row>/<col>/phenotype_well.zarr` | `sync_viewer.py` | whole-well | `WELL_IMAGE_ZARR=gs://.../phenotype_well.zarr` |
 | `PLACEMENT_PARQUET` | `<BRIEFLOW_OUTPUT>/merge/parquets/<PLATE>/<row>/<col>/positions_placement.parquet` | `sync_viewer.py` | both (whole-well placement, SBS registration) | `PLACEMENT_PARQUET=/tmp/positions_placement.parquet` |
 | `WELL_POINTS_MAX` | `150000` (the launcher forwards it only when you set it) | `sync_viewer.py`, `run-napari-gcp.sh` | whole-well | `WELL_POINTS_MAX=100000` |
-| `NAPARI_OPS_VERSION` | `dev`; the GCP image sets it from `--build-arg VERSION=...`, `run-napari-dev.sh` from `git describe --always --dirty` of the viewer's checkout | `sync_viewer.py` | both | printed as `napari-ops-visualizer <version>` at startup and appended to the window title |
+| `NAPARI_OPS_VERSION` | `dev`; the GCP image sets it from `--build-arg VERSION=...`, `run-napari-dev.sh` from `git describe --always --dirty --match 'v*'` of the viewer's checkout | `sync_viewer.py` | both | printed as `napari-ops-visualizer <version>` at startup and appended to the window title |
 | `PHE_OVERLAY_CAP` | `8` | `sync_viewer.py` | tile | `PHE_OVERLAY_CAP=4` |
 | `PHE_MASKS_VISIBLE` | `cells` (`all` and `none` accepted) | `sync_viewer.py`, `run-napari-gcp.sh` | tile | `PHE_MASKS_VISIBLE=cells,nuclei` |
 | `SBS_BASE_ORDER` | `DAPI,G,T,A,C` (brieflow's default base order along the SBS stack's base axis) | `sync_viewer.py` | tile | `SBS_BASE_ORDER=DAPI,A,C,G,T` |
