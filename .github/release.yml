@@ -1,0 +1,12 @@
+# Categories for GitHub's auto-generated release notes (release workflow, #183).
+# A PR lands in the first category whose label it carries; unlabeled PRs go last.
+changelog:
+  categories:
+    - title: New features and improvements
+      labels: [enhancement]
+    - title: Bug fixes
+      labels: [bug]
+    - title: Documentation
+      labels: [documentation]
+    - title: Other changes
+      labels: ["*"]
