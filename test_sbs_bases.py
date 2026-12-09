@@ -86,7 +86,7 @@ def test_sbs_base_overlay_one_layer_per_site_and_base(monkeypatch):
     assert g150.kw["blending"] == "additive" and g150.kw["colormap"] == sv._SBS_BASE_COLORS["G"]
     aff = g150.kw["affine"]
     assert aff.shape == (5, 5) and aff[2, 2] == 2.0 and aff[2, 4] == 10 and aff[3, 4] == 20   # registered on y, x only
-    assert g150.kw["contrast_limits"] == sv._contrast_limits(L1[0, :, 1:2])            # coarsest level
+    assert g150.kw["contrast_limits"] == sv._contrast_limits(L0[0, :, 1:2])            # finest level (#202)
 
 
 def test_sbs_base_overlay_respects_the_lock(monkeypatch):

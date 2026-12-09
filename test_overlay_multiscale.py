@@ -61,3 +61,10 @@ def test_single_level_store_keeps_the_plain_2d_overlay():
     ly = v.layers[0]
     assert ly.kw["multiscale"] is False
     assert ly.data.shape == (4, 4)
+
+
+def test_overlay_contrast_window_from_the_finest_level():
+    # #202: one read of level 0 (not the smoothed coarsest level) for the windows
+    v = _Viewer()
+    sv._add_channel_overlay(v, _Well([L0, L1]), "443", [1], ["DAPI", "MAP2"], [None, None])
+    assert v.layers[0].kw["contrast_limits"] == [16.0, 31.0]          # L0 channel 1; L1 would give [4, 7]
