@@ -18,6 +18,8 @@ Env (BRIEFLOW_OUTPUT required, the rest optional):
     PLACEMENT_PARQUET positions placement for the well (default merge/parquets/<plate>/<row>/<col>/positions_placement.parquet)
     WELL_POINTS_MAX   max matched cells drawn in Whole-well mode (default 150000)
     PHE_OVERLAY_CAP   max channels in the tile-mode channel overlay (default 8)
+    CONTRAST_LEVEL    pyramid level the contrast windows are read from (default 0 = finest;
+                      1 reads ~1/4 of the bytes, at a lower max: see #207)
     PHE_CHANNEL_LABELS comma list of phenotype channel names (marker names from the
                       brieflow config's preprocess.phenotype_channels_metadata); wins
                       over store metadata, which predates brieflow #42 on current data
@@ -559,6 +561,19 @@ def _layer_name(tag, field, what=None, tag_kind=None) -> str:
 CAP = int(os.environ.get("PHE_OVERLAY_CAP", "8"))
 
 
+# #207: opt-in. 0 (default) keeps #203's level-0 windows. 1 reads about a quarter of
+# the bytes (VM, plate 4 A/1: ~0.5 s saved per PHE field, ~1 s per SBS site) but the
+# smoothed level misses the few bright pixels that set the max: a median 5 % and at
+# worst 31 % lower max on plate 4, and napari's slider range narrows with it. Clamped
+# to the coarsest level a store has, so single-level stores never change.
+CONTRAST_LEVEL = max(0, int(os.environ.get("CONTRAST_LEVEL", "0")))
+
+
+def _window_level(levels):
+    """#207: the pyramid level a contrast window is read from (finest first list)."""
+    return levels[min(CONTRAST_LEVEL, len(levels) - 1)]
+
+
 def _contrast_limits(data):
     """Contrast limits from the FIRST channel slice only.
 
@@ -812,7 +827,7 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=
         # #202: finest level, so the window (and the slider range napari derives
         # from it) is the level-0 min/max, as on single-level stores. Coarse levels
         # are smoothed and lose the few bright pixels that set the max.
-        contrast_limits=_contrast_limits(pyramids[0]),
+        contrast_limits=_contrast_limits(_window_level(pyramids)),   # #207: level 0 unless opted in
         affine=_affine_for_ndim(affine, pyramids[0].ndim),   # #32: SBS onto the PHE frame
         **extra,
     )
@@ -1093,7 +1108,7 @@ def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None
     styles = {i: (lock.style_for(labels[i]) if lock else (None, None)) for i in picked}
     # #95: ONE read for every channel without a locked window, not one per channel.
     # #202: of the finest level, as _add_store (coarse levels narrow the window).
-    windows = _contrast_windows(levels[0], [i for i in picked if not styles[i][1]])
+    windows = _contrast_windows(_window_level(levels), [i for i in picked if not styles[i][1]])   # #207
     names = []
     for k, i in enumerate(picked):
         locked_cmap, locked_limits = styles[i]
@@ -1161,7 +1176,7 @@ def _add_sbs_base_overlay(viewer, sbs_well, field, sites, bases, lock=None) -> l
                 multiscale=multiscale,
                 scale=(1, _BROADCAST_SCALE, 1, 1),
                 affine=aff,
-                contrast_limits=locked_limits or _contrast_limits(data[0]),   # #202: finest level
+                contrast_limits=locked_limits or _contrast_limits(_window_level(data)),   # #202 / #207
             )
             if lock is not None:
                 rng = lock.range_for(label)
