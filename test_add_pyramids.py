@@ -64,7 +64,8 @@ def _labels(shape, seed):
 
 def build_store(root):
     """aligned_4.zarr with: phenotype-like field A/1/1, SBS-like site A/1/2,
-    an empty SBS site A/1/0 (no chunks) and a site with no OME metadata A/1/3."""
+    an empty SBS site A/1/0 (no chunks), a site with no OME metadata A/1/3 and
+    an SBS site A/1/4 with data but an empty `cells` label (most real SBS sites)."""
     root.mkdir(parents=True)
     (root / "zarr.json").write_text('{"zarr_format":3,"node_type":"group","attributes":{}}')
     phe = root / "A/1/1"
@@ -107,6 +108,16 @@ def build_store(root):
     (no_ome / "labels/cells").mkdir(parents=True)
     (no_ome / "labels/cells/zarr.json").write_text((FIX / "sbs_label_group.json").read_text())
     _write_array(no_ome / "labels/cells/0", "sbs_label_level0.json", (1, 1, 1, 64, 64), _labels((1, 1, 1, 64, 64), 4))
+
+    mixed = root / "A/1/4"  # like sbs/aligned_4.zarr/A/1/100: data, empty cells, non-empty nuclei
+    mixed.mkdir(parents=True)
+    (mixed / "zarr.json").write_text((FIX / "sbs_group.json").read_text())
+    _write_array(mixed / "0", "sbs_level0.json", SBS_SHAPE, _image(SBS_SHAPE, 5))
+    for name, data in (("cells", None), ("nuclei", _labels(sshape, 6))):
+        (mixed / "labels" / name).mkdir(parents=True)
+        (mixed / "labels" / name / "zarr.json").write_text((FIX / "sbs_label_group.json").read_text())
+        _write_array(mixed / "labels" / name / "0", "sbs_label_level0.json", sshape, data)
+    (mixed / "labels/zarr.json").write_text((sbs / "labels/zarr.json").read_text())
     return root
 
 
@@ -206,10 +217,48 @@ def test_image_levels_match_gaussian(migrated):
     for i in ap.NEW_LEVELS:
         lvl = zarr.open_array(str(g / i), mode="r")[...]
         for idx in np.ndindex(prev.shape[:-2]):
-            ref = pyramid_reduce(prev[idx], downscale=2, preserve_range=True).astype(prev.dtype)
+            ref = np.rint(pyramid_reduce(prev[idx], downscale=2, preserve_range=True)).astype(prev.dtype)
             np.testing.assert_array_equal(lvl[idx], ref)
         assert lvl.mean() == pytest.approx(prev.mean(), rel=0.02)   # intensities kept (not rescaled to 0..1)
         prev = lvl
+
+
+def test_image_cast_rounds_not_truncates():
+    a = np.full((64, 64), 1000, np.uint16)
+    a[::2, ::2] = 1003                        # mean 1000.75; truncation gave ~1000.0
+    assert abs(ap.downsample(a, "gaussian").mean() - 1000.75) < 0.3
+    sat = ap.downsample(np.full((16, 16), 65535, np.uint16), "gaussian")
+    assert (sat == 65535).all()               # float noise past the max must not wrap to 0
+
+
+def test_empty_label_gets_metadata_only_levels(migrated):
+    g = migrated["store"] / "A/1/4/labels/cells"
+    gm = json.loads((g / "zarr.json").read_text())
+    assert [d["path"] for d in ap.ms_holder(gm["attributes"])["multiscales"][0]["datasets"]] == ["0", *ap.NEW_LEVELS]
+    for i, n in zip(ap.NEW_LEVELS, SBS_LEVELS):
+        assert sorted(p.name for p in (g / i).iterdir()) == ["zarr.json"]    # zero chunk objects
+        arr = zarr.open_array(str(g / i), mode="r")
+        assert arr.shape == (1, 1, 1, n, n)
+        assert (arr[...] == arr.fill_value).all()
+    assert json.loads((g / "4/zarr.json").read_text())["fill_value"] == \
+        json.loads((g / "0/zarr.json").read_text())["fill_value"]
+
+
+def _n_levels(group):
+    return len(ap.ms_holder(json.loads((group / "zarr.json").read_text())["attributes"])["multiscales"][0]["datasets"])
+
+
+@pytest.mark.parametrize("field", ["A/1/1", "A/1/2", "A/1/4"])
+def test_label_levels_match_image(migrated, field):
+    g = migrated["store"] / field
+    assert _n_levels(g) == 5
+    assert all(_n_levels(lab) == 5 for lab in (g / "labels").iterdir() if lab.is_dir())
+
+
+def test_mixed_empty_labels_validate_ome_zarr_models(migrated):
+    image = pytest.importorskip("ome_zarr_models.v05.image")
+    image.Image.from_zarr(zarr.open_group(str(migrated["store"] / "A/1/4"), mode="r"))
+    image.Image.from_zarr(zarr.open_group(str(migrated["store"] / "A/1/2"), mode="r"))
 
 
 def test_gaussian_matches_ome_zarr_scaler():
@@ -264,12 +313,14 @@ def test_level0_unchanged(migrated):
 
 def test_skips_and_manifest(migrated):
     recs = {r["field"]: r for r in map(json.loads, open(migrated["manifest"]))}
-    assert set(recs) == {"A/1/0", "A/1/1", "A/1/2", "A/1/3"}
+    assert set(recs) == {"A/1/0", "A/1/1", "A/1/2", "A/1/3", "A/1/4"}
     groups = {g["group"]: g for r in recs.values() for g in r["groups"]}
     assert groups["A/1/0"]["reason"] == "empty-level0"
-    assert groups["A/1/0/labels/cells"]["reason"] == "empty-level0"
+    assert groups["A/1/0/labels/cells"]["reason"] == "image-not-migrated"
     assert groups["A/1/3"]["reason"] == "no-multiscales"
-    assert groups["A/1/3/labels/cells"]["status"] == "done"     # labels still migrate
+    assert groups["A/1/3/labels/cells"]["reason"] == "image-not-migrated"   # labels follow the image
+    assert not (migrated["store"] / "A/1/3/labels/cells/1").exists()
+    assert groups["A/1/4/labels/cells"]["status"] == "done" and groups["A/1/4/labels/cells"]["metadata_only"]
     assert recs["A/1/1"]["status"] == "done" and recs["A/1/0"]["status"] == "skipped"
     done = groups["A/1/1"]
     assert {"t_read", "t_compute", "t_write", "seconds"} <= set(done)
@@ -284,7 +335,7 @@ def test_idempotent(migrated, tmp_path):
     assert tree(migrated["store"]) == before
     groups = [g for r in map(json.loads, open(m)) for g in r["groups"]]
     assert {g["status"] for g in groups} == {"skipped"}
-    assert sum(g["reason"] == "already-has-levels" for g in groups) == 8
+    assert sum(g["reason"] == "already-has-levels" for g in groups) == 10
 
 
 def test_ngio_reads_five_levels(migrated):
@@ -298,6 +349,8 @@ def test_ngio_reads_five_levels(migrated):
     assert tuple(lab.shape)[-2:] == (200, 200)
     s = ngio.open_ome_zarr_container(str(migrated["store"] / "A/1/2"))
     assert s.levels == 5 and tuple(s.get_image(path="4").shape)[-2:] == (93, 93)
+    e = ngio.open_ome_zarr_container(str(migrated["store"] / "A/1/4"))     # empty `cells` label
+    assert tuple(e.get_label("cells", path="1").shape)[-2:] == (740, 740)
 
 
 def test_compare_detects_level0_change(migrated, tmp_path):

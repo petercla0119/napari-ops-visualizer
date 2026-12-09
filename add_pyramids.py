@@ -17,6 +17,11 @@ Per group (the field image group and each label group):
     encoding) copied from that group's own level 0; chunks min(level0, size)
   - arrays 1-4 first, group `zarr.json` LAST, so a reader never sees metadata
     pointing at a missing level
+  - label groups follow their field image: migrated only when the image is
+    (or already was), so label and image level counts always match (strict
+    OME-Zarr 0.5 rule). An empty label level 0 (no stored chunks) gets levels
+    1-4 as array metadata only: no chunk objects, reads return the fill value,
+    exactly what level 0 holds. An empty IMAGE level 0 is skipped.
 
 `ome-zarr` is not in the viewer image and `ome_zarr.writer.write_image` is unsafe
 on this zarr-v3 stack (drops the compressor / corrupts level 0), so the
@@ -207,8 +212,6 @@ def check_group(fs, g, gmeta, meta0):
         c.get("name") == "sharding_indexed" for c in meta0.get("codecs", [])
     ):
         return "unsupported-chunking"
-    if not _has_chunks(fs, f"{g}/0"):
-        return "empty-level0"
     return None
 
 
@@ -230,8 +233,8 @@ def downsample(a, method):
              skimage `resize(order=0)` (ome_zarr `Scaler.nearest`) picks; values
              are always a subset of the input.
     gaussian: skimage `pyramid_reduce` per YX plane with preserve_range (sigma 2/3,
-             bilinear), the per-level step of ome_zarr `Scaler.gaussian`, cast back
-             to the input dtype like Scaler does.
+             bilinear), the per-level step of ome_zarr `Scaler.gaussian`, rounded
+             back to the input dtype.
     """
     ny, nx = a.shape[-2:]
     oy, ox = -(-ny // 2), -(-nx // 2)
@@ -241,9 +244,17 @@ def downsample(a, method):
         return a[..., iy[:, None], ix[None, :]]
     from skimage.transform import pyramid_reduce
 
+    # round, not truncate, back to an integer dtype (truncation drifts the mean down
+    # by ~0.5 count per level); clip because float noise can land just past the
+    # dtype max (65535 -> 65535.000000000015, which rint would wrap to 0)
+    if np.issubdtype(a.dtype, np.integer):
+        info = np.iinfo(a.dtype)
+        cast = lambda x: np.clip(np.rint(x), info.min, info.max)  # noqa: E731
+    else:
+        cast = lambda x: x  # noqa: E731
     out = np.empty(a.shape[:-2] + (oy, ox), dtype=a.dtype)
     for idx in np.ndindex(a.shape[:-2]):
-        out[idx] = pyramid_reduce(a[idx], downscale=2, preserve_range=True).astype(a.dtype)
+        out[idx] = cast(pyramid_reduce(a[idx], downscale=2, preserve_range=True))
     return out
 
 
@@ -264,17 +275,22 @@ def process_group(fs, token, store_root, g, kind, apply, backup_root):
     reason = check_group(fs, g, gmeta, meta0)
     if reason:
         return {"status": "skipped", "reason": reason}
+    empty = not _has_chunks(fs, f"{g}/0")
+    if empty and kind == "image":
+        return {"status": "skipped", "reason": "empty-level0"}
     method = METHOD[kind]
     shapes = level_shapes(meta0["shape"])
     metas = [level_meta(meta0, s) for s in shapes]
     new_gmeta = migrated_group(gmeta, method)
     bpath = backup_path(backup_root, store_root, g) if backup_root else None
     rec = {"kind": kind, "method": method, "shape0": meta0["shape"], "levels": [list(s) for s in shapes]}
+    if empty:
+        rec["metadata_only"] = True
     if not apply:
         codecs = [c["name"] for c in meta0.get("codecs", [])]
         rec["planned"] = [
             f"{_url(fs, g)}/{p} shape={m['shape']} chunks={m['chunk_grid']['configuration']['chunk_shape']} "
-            f"dtype={m['data_type']} codecs={codecs}"
+            f"dtype={m['data_type']} codecs={codecs}" + (" (metadata only, empty level 0)" if empty else "")
             for p, m in zip(NEW_LEVELS, metas)
         ] + [f"{_url(fs, g)}/zarr.json datasets 0-4 downsamplingMethod={method}"
              + (f" (backup -> {_url(fs, bpath)})" if bpath else "")]
@@ -283,13 +299,19 @@ def process_group(fs, token, store_root, g, kind, apply, backup_root):
     # 1. backup the original group zarr.json (never overwrite an earlier backup)
     if bpath and not fs.exists(bpath):
         write_json(fs, bpath, gmeta)
-    # 2. read level 0 read-only
+    # 2. read level 0 read-only (an empty label level 0 is all fill: nothing to read)
     t1 = time.time()
-    data = open_array(fs, f"{g}/0", "r", token)[...]
+    data = None if empty else open_array(fs, f"{g}/0", "r", token)[...]
     t2 = time.time()
     # 3. levels 1-4
     t_compute = t_write = 0.0
     for path, meta in zip(NEW_LEVELS, metas):
+        if empty:  # array zarr.json only, no chunks: reads return fill, like level 0
+            assert path in NEW_LEVELS
+            tw = time.time()
+            write_json(fs, f"{g}/{path}/zarr.json", meta)
+            t_write += time.time() - tw
+            continue
         tc = time.time()
         data = downsample(data, method)
         tw = time.time()
@@ -314,11 +336,17 @@ def run_field(store_url, token, field, apply, backup_url):
     except Exception as e:  # listing failed: record it, keep the run going
         kinds = []
         groups.append({"group": field, "status": "error", "error": f"{type(e).__name__}: {e}"})
+    image_ok = False  # labels follow the image so their level counts match it
     for kind, g in kinds:
         try:
-            r = process_group(fs, token, root, g, kind, apply, backup_root)
+            if kind == "label" and not image_ok:
+                r = {"status": "skipped", "reason": "image-not-migrated"}
+            else:
+                r = process_group(fs, token, root, g, kind, apply, backup_root)
         except Exception as e:  # keep going; the manifest records it
             r = {"status": "error", "error": f"{type(e).__name__}: {e}"}
+        if kind == "image":
+            image_ok = r["status"] in ("done", "planned") or r.get("reason") == "already-has-levels"
         groups.append(dict(r, group=g[len(root) + 1:]))
     statuses = {r["status"] for r in groups}
     status = next((s for s in ("error", "done", "planned") if s in statuses), "skipped")
