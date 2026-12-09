@@ -8,7 +8,7 @@ also lists every merged pull request.
 
 ## [Unreleased]
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-09
 
 First public release: a napari viewer for brieflow optical pooled screen output,
 shipped as one container image for Docker (GCP Compute Engine) and Apptainer /
