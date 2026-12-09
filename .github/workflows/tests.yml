@@ -1,0 +1,60 @@
+# Headless test suite, run inside the image users run (#182): build Dockerfile.gcp,
+# then pytest in a throwaway container of that image, so the tests see the exact
+# pinned napari / ngio / zarr / pandas stack. pytest is installed only in that
+# container; the image is not changed or pushed.
+#
+# The checkout is mounted read-only at /src, not /workspace: the image keeps its
+# own copy of the viewer in /workspace, and mounting over it once hid a file
+# missing from the image. PYTHONDONTWRITEBYTECODE=1 and no cache provider, because
+# the mount is read-only.
+#
+# NAPARI_REAL_VIEWER stays unset on purpose. The real-Qt tests are opt-in; with a
+# display, 3 of them fail on old and new code alike (a test isolation quirk, not a
+# regression), so CI runs the headless set only. testdata/ (real zarr fixture) is
+# not in the repository, so its tests skip here.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [gcp-vm]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Dockerfile.gcp
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.gcp
+          platforms: linux/amd64
+          build-args: VERSION=ci-${{ github.sha }}
+          tags: napari-ops-visualizer:ci
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: pytest inside the image
+        run: |
+          docker run --rm --user root --entrypoint bash \
+            -v "$PWD:/src:ro" -w /src \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            napari-ops-visualizer:ci -c '
+              set -e
+              python3 -m pip install --quiet --no-cache-dir -c constraints-gcp.txt pytest
+              command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq git >/dev/null; }
+              python3 -m pytest -q -p no:cacheprovider -rs
+            '
