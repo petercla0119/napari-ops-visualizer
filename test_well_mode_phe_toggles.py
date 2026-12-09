@@ -59,7 +59,7 @@ def test_show_sbs_matches_is_disabled_in_well_mode():
     # #168: the well view has no SBS matches layer, so the box goes grey with Show SBS
     nav = sv.FieldNavigator.__new__(sv.FieldNavigator)
     names = ("_jump", "_prev", "_next", "_load", "_view", "_show_sbs", "_show_sbs_matches", "_show_masks",
-             "_show_sbs_masks", "_outline", "_show_channels", "_lock", "_show_phe", "_show_matches")
+             "_show_sbs_masks", "_outline", "_show_common", "_show_channels", "_lock", "_show_phe", "_show_matches")
     for n in names:
         setattr(nav, n, object())
     per_field = nav._per_field

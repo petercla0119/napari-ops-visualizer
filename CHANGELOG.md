@@ -8,6 +8,12 @@ also lists every merged pull request.
 
 ## [Unreleased]
 
+### Added
+
+- `Show PHE common area`: an opt-in outline of the part of the tile where every phenotype
+  channel has data, for multi-round phenotype stores whose aligned rounds carry zero-filled
+  borders ([#200](https://github.com/petercla0119/napari-ops-visualizer/issues/200))
+
 ## [0.1.0] - 2026-12-09
 
 First public release: a napari viewer for brieflow optical pooled screen output,
