@@ -2,7 +2,7 @@
 
 Run a released viewer image on a Compute Engine VM in your own Google Cloud project, reading brieflow output from your own bucket, and open it in your browser through an IAP tunnel. Nothing is built: the image comes from the GitHub Container Registry.
 
-The commands use release `v0.1.0`; replace it with the release you want (see the [releases page](https://github.com/petercla0119/napari-ops-visualizer/releases) and the [changelog](https://github.com/petercla0119/napari-ops-visualizer/blob/gcp-vm/CHANGELOG.md)). Values in `<angle brackets>` are yours to fill in.
+The commands use release `v0.1.0`; replace it with the release you want (see the [releases page](https://github.com/petercla0119/napari-ops-visualizer/releases) and the [changelog](https://github.com/petercla0119/napari-ops-visualizer/blob/main/CHANGELOG.md)). Values in `<angle brackets>` are yours to fill in.
 
 ## What you need
 

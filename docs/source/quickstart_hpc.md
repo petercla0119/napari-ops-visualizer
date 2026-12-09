@@ -2,7 +2,7 @@
 
 Run a released viewer image as an Apptainer (or Singularity) container in a SLURM job, reading brieflow output from the cluster's file system, and open it in your laptop's browser through an SSH tunnel. The image is the same one the GCP quickstart uses; Apptainer converts it to a `.sif` file once.
 
-The commands use release `v0.1.0`; replace it with the release you want (see the [releases page](https://github.com/petercla0119/napari-ops-visualizer/releases) and the [changelog](https://github.com/petercla0119/napari-ops-visualizer/blob/gcp-vm/CHANGELOG.md)). Values in `<angle brackets>` are yours. Site notes for [Cheaha](#cheaha-uab) and [Biowulf](#biowulf-nih) are at the end.
+The commands use release `v0.1.0`; replace it with the release you want (see the [releases page](https://github.com/petercla0119/napari-ops-visualizer/releases) and the [changelog](https://github.com/petercla0119/napari-ops-visualizer/blob/main/CHANGELOG.md)). Values in `<angle brackets>` are yours. Site notes for [Cheaha](#cheaha-uab) and [Biowulf](#biowulf-nih) are at the end.
 
 ## What you need
 

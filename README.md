@@ -17,7 +17,7 @@ for Docker and for Apptainer / Singularity. To run it on your own brieflow outpu
 ## Documentation
 
 The documentation is published at **https://petercla0119.github.io/napari-ops-visualizer/**
-(built from `docs/source/` on every push to `gcp-vm`). It is a Sphinx site in the same
+(built from `docs/source/` on every push to `main`). It is a Sphinx site in the same
 layout as the brieflow docs. Build it locally with
 
 ```bash

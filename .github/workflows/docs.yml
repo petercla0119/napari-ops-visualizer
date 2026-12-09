@@ -1,6 +1,6 @@
 # Docs: the same `sphinx-build -W` a reviewer runs locally, on every PR that
 # touches the docs (fails on any Sphinx warning; the HTML is attached as a run
-# artifact for preview), and on pushes to gcp-vm, which also publish the site to
+# artifact for preview), and on pushes to main, which also publish the site to
 # GitHub Pages (#184): https://petercla0119.github.io/napari-ops-visualizer/
 # Pages must be enabled once in the repository settings with source
 # "GitHub Actions"; until then the deploy job fails and the build still passes.
@@ -13,7 +13,7 @@ on:
       - "docs/**"
       - ".github/workflows/docs.yml"
   push:
-    branches: [gcp-vm]
+    branches: [main]
     paths:
       - "docs/**"
       - ".github/workflows/docs.yml"
@@ -47,7 +47,7 @@ jobs:
           path: docs/_build/html
 
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/gcp-vm'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
