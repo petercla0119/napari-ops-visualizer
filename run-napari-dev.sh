@@ -64,6 +64,8 @@ unset _ENV_SNAPSHOT _CFG
 need NAPARI_SIF "set it in ~/.config/napari-ops/viewer.env (path to the napari-xpra .sif)"
 need BRIEFLOW_OUTPUT "set it in ~/.config/napari-ops/viewer.env, a DATASET profile, or the environment"
 PORT=${PORT:-9877}
+# Laptop side of the printed tunnel; set it when PORT is already taken locally (e.g. by a VM tunnel).
+LOCAL_PORT=${LOCAL_PORT:-$PORT}
 XPRA_BIND=${XPRA_BIND:-0.0.0.0}
 
 # Thread caps: numpy/OpenBLAS otherwise start one thread per node core, ignoring
@@ -131,8 +133,8 @@ fi
 
 NODE=$(hostname)
 LOGIN=${NAPARI_LOGIN_HOST:-<login-host>}
-if [ "$XPRA_BIND" = "0.0.0.0" ]; then TUNNEL="ssh -L ${PORT}:${NODE}:${PORT} ${USER}@${LOGIN}"
-else TUNNEL="ssh -L ${PORT}:localhost:${PORT} -J ${USER}@${LOGIN} ${USER}@${NODE}"; fi
+if [ "$XPRA_BIND" = "0.0.0.0" ]; then TUNNEL="ssh -L ${LOCAL_PORT}:${NODE}:${PORT} ${USER}@${LOGIN}"
+else TUNNEL="ssh -L ${LOCAL_PORT}:localhost:${PORT} -J ${USER}@${LOGIN} ${USER}@${NODE}"; fi
 CONNECT_FILE=$NAPARI_DIR/${SLURM_JOB_NAME//-/_}_connect_${SLURM_JOB_ID}.txt   # napari_dev_connect_<id> for the dev box
 cat > "$CONNECT_FILE" << EOF
 ============================================================
@@ -142,10 +144,10 @@ cat > "$CONNECT_FILE" << EOF
  STEP 1 - On your LAPTOP:
    ${TUNNEL}
  Jump-host form if that refuses:
-   ssh -L ${PORT}:localhost:${PORT} -J ${USER}@${LOGIN} ${USER}@${NODE}
+   ssh -L ${LOCAL_PORT}:localhost:${PORT} -J ${USER}@${LOGIN} ${USER}@${NODE}
 
  STEP 2 - Open in Chrome:
-   http://localhost:${PORT}
+   http://localhost:${LOCAL_PORT}
 
  To stop:  scancel $SLURM_JOB_ID
 ============================================================

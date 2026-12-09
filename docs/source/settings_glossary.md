@@ -54,6 +54,7 @@ Notes:
 | `NAPARI_BINDS` | unset (no extra binds) | `run-napari-dev.sh` | launcher | `NAPARI_BINDS=/data/user/$USER,/data/project/<group>` |
 | `NAPARI_MODULES` | unset | `run-napari-dev.sh` | launcher | `NAPARI_MODULES=Singularity/3.5.2-GCC-5.4.0-2.26`; comma list, each `module load`ed |
 | `NAPARI_LOGIN_HOST` | `<login-host>` placeholder | `run-napari-dev.sh` | launcher | host printed in the connect file's tunnel command |
+| `LOCAL_PORT` | `PORT` | `run-napari-dev.sh` | launcher | laptop side of the printed tunnel and browser URL; set it when `PORT` is already taken on the laptop (e.g. by a tunnel to a cloud VM); the job keeps `PORT` |
 | `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `NUMEXPR_MAX_THREADS` | `SLURM_CPUS_PER_TASK` (8) | `run-napari-dev.sh`, passed into the container | launcher | caps numpy / BLAS threads at the job's allocation |
 | `XPRA_BIND` | `0.0.0.0` | `run-napari-dev.sh` | launcher | `XPRA_BIND=127.0.0.1` listens on the node's loopback only (tunnel to `localhost` on the node) |
 | `XPRA_PASSWORD_FILE` | unset (no password) | `run-napari-dev.sh` | launcher | `XPRA_PASSWORD_FILE=$HOME/.config/napari-ops/xpra-password`; the browser asks for the password in that file |

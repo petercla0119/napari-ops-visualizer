@@ -89,7 +89,7 @@ It prints `PASS`, `WARN` or `FAIL` per check and exits 1 on any `FAIL`; [Support
 cd <data dir>/napari-ops && sbatch run-napari-dev.sh
 ```
 
-When the job starts, it writes `napari_dev_connect_<jobid>.txt` in `NAPARI_DIR` (and the same text at the top of the job log `napari_dev_<jobid>.log`). It names the node, the port (default `9877`, change with `PORT=<n> sbatch ...`), and the tunnel to run on your laptop; with `VIEWER=/workspace/sync_viewer.py` it says `(version from the image)`, and the release itself appears in the job log line `napari-ops-visualizer <release>` and the window title. For example
+When the job starts, it writes `napari_dev_connect_<jobid>.txt` in `NAPARI_DIR` (and the same text at the top of the job log `napari_dev_<jobid>.log`). It names the node, the port (default `9877`, change with `PORT=<n> sbatch ...`), and the tunnel (its laptop-side port is `LOCAL_PORT`, default `PORT`; set `LOCAL_PORT=9879` in your config file if a tunnel to another viewer already holds 9877 on your laptop) to run on your laptop; with `VIEWER=/workspace/sync_viewer.py` it says `(version from the image)`, and the release itself appears in the job log line `napari-ops-visualizer <release>` and the window title. For example
 
 ```text
 ssh -L 9877:<node>:9877 <user>@<login host>

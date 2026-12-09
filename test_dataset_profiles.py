@@ -211,6 +211,17 @@ def test_dev_access_control_opt_in(hpc):
     assert r.returncode == 1 and "not readable" in r.stderr
 
 
+
+def test_dev_local_port_changes_only_the_laptop_side(hpc):
+    r = hpc.run(DEV, BRIEFLOW_OUTPUT="/data/a/out", LOCAL_PORT="9879", **hpc.slurm)
+    assert r.returncode == 0, r.stderr
+    args, _ = _singularity(r.calls)
+    assert "--bind-tcp=0.0.0.0:9877" in args                       # the job keeps PORT
+    connect = (hpc.work / "napari_dev_connect_42.txt").read_text()
+    assert "ssh -L 9879:" in connect and ":9877 u@login.example" in connect
+    assert "ssh -L 9879:localhost:9877 -J u@login.example" in connect
+    assert "http://localhost:9879" in connect and "http://localhost:9877" not in connect
+
 @pytest.mark.parametrize("drop, missing", [("NAPARI_DIR", "NAPARI_DIR"), ("NAPARI_SIF", "NAPARI_SIF"), (None, "BRIEFLOW_OUTPUT")])
 def test_dev_missing_value_fails_before_singularity(hpc, drop, missing):
     cfg = hpc.cfg / "viewer.env"
