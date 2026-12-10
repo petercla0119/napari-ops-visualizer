@@ -63,4 +63,4 @@ Two log lines are benign xpra noise and can be ignored: `ModuleNotFoundError: No
 
 **Cause.** Reading the squashfs `.sif` over GPFS throttles Qt's import to about 16 MB/s, so the window can take ten minutes to appear.
 
-**Fix.** `run-napari-dev.sh` stages the `.sif` to node-local `/local/$USER` before launch and prints `Staged container to ... (node-local)`; if the log instead says `WARN: could not stage to /local`, the node has no local scratch and the slow path is in use. Resubmit, or see the [Cheaha dev-box](2.installation_deployment.md#cheaha-dev-box-secondary) section for the layout. This path is Cheaha-only and has not been re-run at the documented commit.
+**Fix.** `run-napari-dev.sh` stages the `.sif` to node-local `/local/$USER` before launch and prints `Staged container to ... (node-local)`; if the log instead says `WARN: could not stage to /local`, the node has no local scratch and the slow path is in use. Resubmit, or see the [Cheaha everyday viewer](2.installation_deployment.md#cheaha-everyday-viewer-secondary) section for the layout. This path is Cheaha-only and has not been re-run at the documented commit.

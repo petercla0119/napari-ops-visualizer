@@ -23,7 +23,7 @@ upgrade_rollback
 
 ## Reference and maintainer guide
 
-The chapters below explain the data contract, the GUI and the code. Chapters 2 and 3 also record how the original lab deployment is built and run (its GCP VM and Cheaha dev box); outside users can skip those parts.
+The chapters below explain the data contract, the GUI and the code. Chapters 2 and 3 also record how the original lab deployment is built and run (its GCP VM and Cheaha viewers); outside users can skip those parts.
 
 Built from: {{ release }}
 
