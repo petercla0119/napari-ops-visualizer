@@ -306,3 +306,36 @@ def test_add_store_real_zarr_is_lazy_with_contrast():
     assert layer.data.shape[1:3] == (1, 1)
     cl = layer.contrast_limits
     assert cl is None or (cl[0] < cl[1])             # a usable window (or auto)
+
+
+# ── #204: pyramid levels are opened concurrently ─────────────────────────────
+def test_pyramid_levels_open_concurrently_in_order():
+    """Every level's open waits on a barrier sized to the level count: opened one
+    after another, the first open would time out; opened together, all pass. The
+    returned levels keep the finest-first order."""
+    import threading
+
+    levels = _smoothed_pyramid(np.arange(2 * 32 * 32, dtype=np.uint16).reshape(2, 32, 32), n=5)
+    barrier = threading.Barrier(len(levels), timeout=5)
+
+    class _BarrierImg(_FakeImg):
+        def get_array(self, mode="numpy"):
+            barrier.wait()                       # BrokenBarrierError if opened sequentially
+            return super().get_array(mode)
+
+    container = _FakeContainer([_BarrierImg(c[np.newaxis, :, np.newaxis]) for c in levels])
+    out = sv._pyramid_arrays(container, kind="PHE")
+    assert [a.shape[-1] for a in out] == [32, 16, 8, 4, 2]
+    np.testing.assert_array_equal(np.asarray(out[0])[:, 0, 0], levels[0])
+
+
+def test_single_level_store_opens_once():
+    calls = []
+
+    class _CountImg(_FakeImg):
+        def get_array(self, mode="numpy"):
+            calls.append(mode)
+            return super().get_array(mode)
+
+    out = sv._pyramid_arrays(_FakeContainer(_CountImg(_cyx([(0, 15)])[np.newaxis, :, np.newaxis])))
+    assert calls == ["dask"] and len(out) == 1
