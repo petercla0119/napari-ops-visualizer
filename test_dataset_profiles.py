@@ -164,7 +164,7 @@ def test_dev_defaults_unchanged_and_values_reach_the_container(hpc):
     args, env = _singularity(r.calls)
     assert "-B /data/a:/data/a -B /data/b:/data/b" in args
     assert "--bind-tcp=0.0.0.0:9877" in args and "--tcp-auth" not in args      # opt-in only
-    assert f"--start=python3 -u {hpc.work}/code/sync_viewer.py" in args
+    assert f"--start=python3 -X faulthandler -u {hpc.work}/code/sync_viewer.py" in args   # #219
     for v, want in [("BRIEFLOW_OUTPUT", "/data/a/out"), ("PLATE", "1"), ("PHE_CHANNEL_LABELS", "A,B"),
                     ("OMP_NUM_THREADS", "6"), ("MKL_NUM_THREADS", "6"), ("OPENBLAS_NUM_THREADS", "6"),
                     ("NUMEXPR_MAX_THREADS", "6"), ("NAPARI_OPS_VERSION", "unknown")]:
@@ -196,7 +196,7 @@ def test_dev_viewer_inside_the_image_keeps_the_image_version(hpc):
     r = hpc.run(DEV, BRIEFLOW_OUTPUT="/data/a/out", VIEWER="/nonexistent-image-path/sync_viewer.py", **hpc.slurm)
     assert r.returncode == 0, r.stderr
     args, env = _singularity(r.calls)
-    assert "--start=python3 -u /nonexistent-image-path/sync_viewer.py" in args
+    assert "--start=python3 -X faulthandler -u /nonexistent-image-path/sync_viewer.py" in args
     assert "NAPARI_OPS_VERSION" not in env and "SINGULARITYENV_NAPARI_OPS_VERSION" not in env
     assert "(version from the image)" in (hpc.work / "napari_dev_connect_42.txt").read_text()
 
