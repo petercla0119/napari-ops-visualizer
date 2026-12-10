@@ -156,10 +156,13 @@ cat "$CONNECT_FILE"
 
 # What to launch inside xpra. Default: the sync viewer (VIEWER, set above). Set
 # VIEWER=napari for a bare napari, or point VIEWER at another script.
+# -X faulthandler (#219, as run-napari-gcp.sh since 2026-11-04): a native crash
+# (seen: Mesa swrast segfaults) kills napari with no Python traceback; the fault
+# handler prints every thread's Python stack to this job's log at the signal.
 if [ "$VIEWER" = "napari" ]; then
-  CMD="python3 -u -m napari"
+  CMD="python3 -X faulthandler -u -m napari"
 else
-  CMD="python3 -u $VIEWER"
+  CMD="python3 -X faulthandler -u $VIEWER"
 fi
 
 singularity exec "${BINDS[@]}" "$SIF" xpra start --bind-tcp="$XPRA_BIND:$PORT" "${AUTH[@]}" --html=on --exit-with-client=no --exit-with-children=no --daemon=no --resize-display=no --dpi=96 --start="$CMD"

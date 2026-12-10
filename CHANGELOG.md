@@ -12,6 +12,11 @@ also lists every merged pull request.
 
 - `add_pyramids.py`: adds OME-Zarr pyramid levels 1-4 to single-level brieflow aligned fields in place, never rewriting level 0; snapshot / compare / rollback subcommands ([#198](https://github.com/petercla0119/napari-ops-visualizer/issues/198))
 
+### Fixed
+
+- `run-napari-dev.sh` starts the viewer with `python3 -X faulthandler`, as the GCP launcher
+  does, so a native crash leaves the Python stack in the job log ([#219](https://github.com/petercla0119/napari-ops-visualizer/issues/219))
+
 ## [0.1.0] - 2026-12-09
 
 First public release: a napari viewer for brieflow optical pooled screen output,
