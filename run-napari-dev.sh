@@ -7,7 +7,7 @@
 #SBATCH --partition=short
 #SBATCH --output=napari_dev_%j.log
 # ----------------------------------------------------------------------
-# napari viewer under SLURM + Singularity/Apptainer (Cheaha dev box and any
+# napari viewer under SLURM + Singularity/Apptainer (Cheaha and any
 # similar cluster). Edit the #SBATCH lines above for your site (partition, time),
 # or override them on the sbatch command line.
 #
@@ -20,9 +20,9 @@
 #   NAPARI_LOGIN_HOST login host printed in the tunnel line
 #
 # Isolation from any other napari job: own job name, port, connect file, runtime dir.
-# A second viewer next to the first:
-#   DATASET=big1 PORT=9879 VIEWER=/path/to/other-checkout/sync_viewer.py \
-#     sbatch --job-name=napari-big1 --output=napari_big1_%j.log run-napari-dev.sh
+# A staging viewer next to the everyday one (a branch before it merges):
+#   DATASET=big1 PORT=9880 LOCAL_PORT=9880 VIEWER=/path/to/code-staging/sync_viewer.py \
+#     sbatch --job-name=napari-staging --output=napari_staging_%j.log run-napari-dev.sh
 # Access control (opt-in): XPRA_BIND=127.0.0.1 binds the session to the node's
 # loopback (tunnel to localhost on the node); XPRA_PASSWORD_FILE=<file> makes the
 # browser ask for the password in that file. The default 0.0.0.0, no password, is
@@ -135,7 +135,7 @@ NODE=$(hostname)
 LOGIN=${NAPARI_LOGIN_HOST:-<login-host>}
 if [ "$XPRA_BIND" = "0.0.0.0" ]; then TUNNEL="ssh -L ${LOCAL_PORT}:${NODE}:${PORT} ${USER}@${LOGIN}"
 else TUNNEL="ssh -L ${LOCAL_PORT}:localhost:${PORT} -J ${USER}@${LOGIN} ${USER}@${NODE}"; fi
-CONNECT_FILE=$NAPARI_DIR/${SLURM_JOB_NAME//-/_}_connect_${SLURM_JOB_ID}.txt   # napari_dev_connect_<id> for the dev box
+CONNECT_FILE=$NAPARI_DIR/${SLURM_JOB_NAME//-/_}_connect_${SLURM_JOB_ID}.txt   # napari_dev_connect_<id> for the everyday viewer
 cat > "$CONNECT_FILE" << EOF
 ============================================================
  napari ${SLURM_JOB_NAME} on node: $NODE   (job $SLURM_JOB_ID)   port $PORT   dataset ${DATASET:-default}

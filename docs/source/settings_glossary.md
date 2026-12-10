@@ -58,4 +58,4 @@ Notes:
 | `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `NUMEXPR_MAX_THREADS` | `SLURM_CPUS_PER_TASK` (8) | `run-napari-dev.sh`, passed into the container | launcher | caps numpy / BLAS threads at the job's allocation |
 | `XPRA_BIND` | `0.0.0.0` | `run-napari-dev.sh` | launcher | `XPRA_BIND=127.0.0.1` listens on the node's loopback only (tunnel to `localhost` on the node) |
 | `XPRA_PASSWORD_FILE` | unset (no password) | `run-napari-dev.sh` | launcher | `XPRA_PASSWORD_FILE=$HOME/.config/napari-ops/xpra-password`; the browser asks for the password in that file |
-| `PORT` | `9877` | `run-napari-dev.sh` (SLURM; the GCP launcher already had it) | launcher | `PORT=9879` for a second viewer next to the dev box |
+| `PORT` | `9877` | `run-napari-dev.sh` (SLURM; the GCP launcher already had it) | launcher | `PORT=9880` for the staging viewer next to the everyday one |
