@@ -20,15 +20,10 @@ Plates with or without OME plate and well metadata both work: the viewer uses th
 
 ## Runs it was tested against
 
-| | TDP-GWS screen, run `260827` | BIG1, brieflow 1.5.0 |
-|---|---|---|
-| Storage | GCS bucket | cluster file system (GPFS) |
-| Plate metadata | none (field-level image groups only) | OME 0.5 plate and well groups |
-| Phenotype | 8 channels, `3200 x 3200` tiles; names from the acquisition metadata | 16 channels (4 rounds x 4), `2400 x 2400` tiles; names from `PHE_CHANNEL_LABELS` (the acquisition file names carry only color names) |
-| SBS | 15 cycles x 5 bases | 13 cycles x 5 bases |
-| Labels index | missing (handled) | present |
-| Merge table | 593 k rows, 11 GB | 7.4 M rows, 435 GB, row groups sorted by tile |
-| Placement and well mosaic | both present | placement present, no well mosaic (no whole-well mode) |
+Two brieflow runs, one of them on brieflow 1.5.0, cover both storage modes and both plate layouts:
+
+- a **GCS bucket** with no plate or well metadata (field-level image groups only) and no labels group index (handled), with placement and a well mosaic present;
+- a **cluster file system (GPFS)** with OME 0.5 plate and well metadata, channel names from `PHE_CHANNEL_LABELS` (its acquisition file names carry only color names), a merge table of several hundred GB with row groups sorted by tile, and placement but no well mosaic (no whole-well mode).
 
 Other brieflow versions that write the same paths and columns should work; run the preflight below before relying on one, and report what it says if it fails.
 
