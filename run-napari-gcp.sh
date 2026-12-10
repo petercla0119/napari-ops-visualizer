@@ -71,6 +71,8 @@ POINTS_ENV=()
 # Default-visible masks under "Show masks" (#54): comma list / all / none; the
 # viewer defaults to "cells". Forwarded only when set, like WELL_POINTS_MAX.
 [ -n "${PHE_MASKS_VISIBLE:-}" ] && POINTS_ENV+=(-e "PHE_MASKS_VISIBLE=${PHE_MASKS_VISIBLE}")
+# Contrast windows from a coarser pyramid level (#207, opt-in trade-off); forwarded only when set.
+[ -n "${CONTRAST_LEVEL:-}" ] && POINTS_ENV+=(-e "CONTRAST_LEVEL=${CONTRAST_LEVEL}")
 
 # Keep the xpra server (and container) alive when the browser tab closes/reloads.
 # The napari-xpra image defaults to exit-with-client=yes, so a reload tears the
