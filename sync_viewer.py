@@ -28,13 +28,16 @@ Env (BRIEFLOW_OUTPUT required, the rest optional):
 
 import contextlib
 import functools
+import gc
 import json
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
 
+import dask.array as da
 import napari
 import ngio
 import numpy as np
@@ -636,10 +639,16 @@ def _pyramid_arrays(container, kind=None) -> list:
       SBS sliders.
     - ``kind="SBS"``: field (t, c, z, y, x) → (c, z, y, x) = (cycle, base, y, x).
     - default (whole-well mosaic and anything else): squeeze to (c, y, x) as before.
+
+    #204: the levels are opened concurrently. Each open is ~150-180 ms of metadata
+    reads over GCS, so a 5-level field spent ~0.8 s here one level after another
+    (~0.3 s in parallel). Single-level stores cost the same as before.
     """
+    paths = list(container.level_paths)
+    with ThreadPoolExecutor(max_workers=max(1, len(paths))) as ex:      # map keeps finest-first order
+        arrays = list(ex.map(lambda p: container.get_image(path=p).get_array(mode="dask"), paths))
     out = []
-    for path in container.level_paths:
-        arr = container.get_image(path=path).get_array(mode="dask")
+    for arr in arrays:
         if kind == "SBS" and arr.ndim == 5:
             arr = arr[0]                                  # (cycle, base, y, x)
         elif kind == "PHE" and arr.ndim == 5:
@@ -1168,9 +1177,13 @@ def _add_sbs_base_overlay(viewer, sbs_well, field, sites, bases, lock=None) -> l
             built.append((aff3, tuple(int(n) for n in levels[0].shape[-2:])))
         aff = _affine_for_ndim(aff3, 4)
         multiscale = len(levels) > 1
+        styles = {k: lock.style_for(_pick_label(("SBS", k), [])) if lock else (None, None) for k in bases}
+        # #206: ONE read of cycle 0 for every base without a locked window (as #95 for PHE):
+        # a level-0 chunk holds every cycle and base, so a read per base re-read it each time.
+        windows = _contrast_windows(_window_level(levels)[0], [k for k in bases if not styles[k][1]])
         for k in bases:
             label = _pick_label(("SBS", k), [])
-            locked_cmap, locked_limits = lock.style_for(label) if lock else (None, None)
+            locked_cmap, locked_limits = styles[k]
             data = [lv[:, k:k + 1] for lv in levels]
             layer = viewer.add_image(
                 data if multiscale else data[0],
@@ -1180,7 +1193,7 @@ def _add_sbs_base_overlay(viewer, sbs_well, field, sites, bases, lock=None) -> l
                 multiscale=multiscale,
                 scale=(1, _BROADCAST_SCALE, 1, 1),
                 affine=aff,
-                contrast_limits=locked_limits or _contrast_limits(_window_level(data)),   # #202 / #207
+                contrast_limits=locked_limits or windows.get(k),   # #202 / #207, cycle 0
             )
             if lock is not None:
                 rng = lock.range_for(label)
@@ -1331,14 +1344,11 @@ def load_field_matches(parquet_path, field_id, modality):
         return empty
 
     # #96: sequential browsing re-read the parquet per field. When the well
-    # table is already in memory (Whole well / gene query warmed it) and it has
-    # this modality's columns (PHE only — _WELL_COLS), filter it instead.
-    # Cold → pyarrow pushdown + column projection as before: never materialize
+    # table is in memory (or small enough to read once) and has this modality's
+    # columns (#205: SBS too, when the parquet has i_1 / j_1), filter it instead.
+    # Otherwise pyarrow pushdown + column projection as before: never materialize
     # all 7.4M rows just to show one field.
-    warm = _warm_well_table(parquet_path) if modality == "PHE" else None
-    if warm is None and modality == "PHE" and _well_table_is_small(parquet_path):
-        with contextlib.suppress(Exception):          # a failed read falls through to pushdown
-            warm = _well_table(str(parquet_path))
+    warm = _table_with(parquet_path, (field_col, i_col, j_col, bc_col, gene_col, "distance"), eager=True)
     if warm is not None:
         df = warm[warm[field_col] == fid]
     else:
@@ -1385,16 +1395,16 @@ def load_phe_sbs_matches(parquet_path, field_id):
         print(f"phe_sbs_matches: non-numeric field {field_id!r} — skipping")
         return empty
 
-    try:
-        tbl = ds.dataset(str(parquet_path)).to_table(
-            filter=(ds.field(field_col) == fid),
-            columns=["i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"],   # primary call (#145)
-        )
-    except Exception as e:
-        print(f"phe_sbs_matches: cannot read {parquet_path}: {e}")
-        return empty
-
-    df = tbl.to_pandas()
+    cols = ["i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"]   # primary call (#145)
+    warm = _table_with(parquet_path, [field_col, *cols])     # #205: the field's PHE points warmed it
+    if warm is not None:
+        df = warm[warm[field_col] == fid]
+    else:
+        try:
+            df = ds.dataset(str(parquet_path)).to_table(filter=(ds.field(field_col) == fid), columns=cols).to_pandas()
+        except Exception as e:
+            print(f"phe_sbs_matches: cannot read {parquet_path}: {e}")
+            return empty
     if df.empty:
         return empty
 
@@ -1448,8 +1458,9 @@ _LEVEL0 = "0"
 
 
 def _squeeze2d(arr):
-    """Drop leading singleton t/c/z axes until a 2D (y, x) array remains."""
-    arr = np.asarray(arr).squeeze()
+    """Drop leading singleton t/c/z axes until a 2D (y, x) array remains. A dask
+    array stays lazy (#208: hidden masks); anything else is read into numpy."""
+    arr = (arr if hasattr(arr, "compute") else np.asarray(arr)).squeeze()
     while arr.ndim > 2:
         arr = arr[0]
     return arr
@@ -1485,13 +1496,14 @@ def _list_label_dirs(labels_root: str, fs=None) -> list:
                   if not n.startswith(".") and n != "zarr.json")
 
 
-def _read_label_direct(labels_root: str, name: str):
+def _read_label_direct(labels_root: str, name: str, lazy: bool = False):
     """Read one label array from ``labels/<name>`` directly via zarr, bypassing
     ngio's parent-group index (the missing ``labels/zarr.json``). Read-only,
     never writes. The label is a multiscale group; its highest-res array is at
     ``/0`` (fall back to a bare array). Works local + gs:// (zarr builds an
     fsspec/gcsfs store from the gs:// URL; token="cloud" matches _FieldWell).
-    Decoupled from ngio; zarr.open_array auto-detects v2/v3. 2D ndarray or None."""
+    Decoupled from ngio; zarr.open_array auto-detects v2/v3. 2D ndarray or None;
+    with `lazy` a 2D dask array over the same level (#208), read when napari needs it."""
     import zarr
     is_gcs = str(labels_root).startswith("gs://")
     # String join (not Path) so the same build serves gs:// and local.
@@ -1499,7 +1511,8 @@ def _read_label_direct(labels_root: str, name: str):
     kw = {"storage_options": {"token": "cloud"}} if is_gcs else {}
     for target in (f"{grp}/{_LEVEL0}", grp):
         try:
-            return _squeeze2d(zarr.open_array(target, mode="r", **kw)[:])
+            arr = zarr.open_array(target, mode="r", **kw)
+            return _squeeze2d(da.from_zarr(arr) if lazy else arr[:])
         except Exception:
             continue
     print(f"raw zarr label read failed for {grp}")
@@ -1551,25 +1564,33 @@ def _add_labels(viewer: napari.Viewer, container, field: str, tag: str, visible:
     except Exception as e:
         print(f"{tag} list_labels failed for field {field}: {e}")
 
+    # #208: the masks are opened and read concurrently (each label open is ~0.2 s of
+    # metadata reads over GCS; they ran one after another), and only a mask that starts
+    # visible is read now: a hidden one is a lazy dask array that napari reads the first
+    # time it is shown. Level 0 either way, so hover and the identity map see the same
+    # pixels. Layers are still added here, on the GUI thread, in order.
     if names:
-        for lbl_name in names:
-            try:
-                lbl = _squeeze2d(container.get_label(name=lbl_name).get_array())
-                _style_mask(viewer.add_labels(lbl, name=_layer_name(tag, field, lbl_name),
-                                              visible=visible and _mask_visible(lbl_name),
-                                              opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
-            except Exception as e:
-                print(f"{tag} label '{lbl_name}' load failed for field {field}: {e}")
-        return
+        def read(lbl_name, shown):
+            return _squeeze2d(container.get_label(name=lbl_name).get_array(**({} if shown else {"mode": "dask"})))
+    else:
+        # Fallback: no labels group index -- read the arrays straight off the store.
+        labels_root = _labels_root(tag, field)
+        names = _list_label_dirs(labels_root)
 
-    # Fallback: no labels group index -- read the arrays straight off the store.
-    labels_root = _labels_root(tag, field)
-    for lbl_name in _list_label_dirs(labels_root):
-        lbl = _read_label_direct(labels_root, lbl_name)
-        if lbl is not None:
-            _style_mask(viewer.add_labels(lbl, name=_layer_name(tag, field, lbl_name),
-                                          visible=visible and _mask_visible(lbl_name),
-                                          opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
+        def read(lbl_name, shown):
+            return _read_label_direct(labels_root, lbl_name, lazy=not shown)
+    shown = {n: visible and _mask_visible(n) for n in names}
+    with ThreadPoolExecutor(max_workers=max(1, len(names))) as ex:
+        futures = {n: ex.submit(read, n, shown[n]) for n in names}
+    for lbl_name, fut in futures.items():
+        try:
+            lbl = fut.result()
+            if lbl is not None:
+                _style_mask(viewer.add_labels(lbl, name=_layer_name(tag, field, lbl_name),
+                                              visible=shown[lbl_name],
+                                              opacity=0.5, affine=_affine_for_ndim(affine, lbl.ndim)))
+        except Exception as e:
+            print(f"{tag} label '{lbl_name}' load failed for field {field}: {e}")
 
 
 def _mirror_current_style(layer, track_global_size: bool = False):
@@ -1677,6 +1698,9 @@ def tile_centres(placement, canvas):
 # one well per process (the viewer is one well per launch). Failures raise, so a
 # bad read is never cached; callers keep their tolerant try/except.
 _WELL_COLS = ["tile", "site", "i_0", "j_0", "cell_barcode_0", "gene_symbol_0", "distance"]   # `site`: #115
+# #205: the SBS-side coordinates, read too when the parquet has them, so the SBS matched
+# points come from memory (+9 MB on the 593k-row well) instead of a pushdown per site.
+_WELL_OPTIONAL_COLS = ["i_1", "j_1"]
 
 # #96: below this many rows the first PHE field reads the whole well table once
 # (0.85 s for 593k rows on the VM, vs 0.6-0.7 s per per-field pushdown) and every
@@ -1692,7 +1716,9 @@ FIELD_LOAD_CEILING_S = 5.0
 @functools.lru_cache(maxsize=1)
 def _well_table(parquet_path):
     """The 6-column merge table for the whole well (pandas), read once."""
-    df = ds.dataset(str(parquet_path)).to_table(columns=_WELL_COLS).to_pandas()
+    d = ds.dataset(str(parquet_path))
+    cols = _WELL_COLS + [c for c in _WELL_OPTIONAL_COLS if c in d.schema.names]
+    df = d.to_table(columns=cols).to_pandas()
     _well_table.loaded_for = str(parquet_path)   # #96: lets field mode reuse it without a read
     return df
 
@@ -1700,9 +1726,27 @@ def _well_table(parquet_path):
 def _well_table_is_small(parquet_path) -> bool:
     """Row count from the parquet footer (no data read) against WELL_TABLE_EAGER_ROWS."""
     try:
-        return ds.dataset(str(parquet_path)).count_rows() <= WELL_TABLE_EAGER_ROWS
+        return _parquet_rows(str(parquet_path)) <= WELL_TABLE_EAGER_ROWS
     except Exception:
         return False
+
+
+@functools.lru_cache(maxsize=8)
+def _parquet_rows(parquet_path) -> int:
+    """#205: the footer read is ~0.6 s over GCS; it ran on every field of a well
+    above the eager cap. Raises (not cached) on a failed read."""
+    return ds.dataset(parquet_path).count_rows()
+
+
+def _table_with(parquet_path, cols, eager=False):
+    """#205: the in-memory well table when it has every column in `cols`, else None.
+    `eager` reads it first when it is not warm and below WELL_TABLE_EAGER_ROWS (#96);
+    a failed read falls through (None) so the caller pushes down."""
+    warm = _warm_well_table(parquet_path)
+    if warm is None and eager and _well_table_is_small(parquet_path):
+        with contextlib.suppress(Exception):
+            warm = _well_table(str(parquet_path))
+    return warm if warm is not None and set(cols) <= set(warm.columns) else None
 
 
 def _warm_well_table(parquet_path):
@@ -3815,6 +3859,18 @@ class FieldNavigator(Container):
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
+def _freeze_heap():
+    """#214: napari 0.9 runs a full gc.collect() on every scene-graph cleanup after a
+    layer removal (VispyCanvas._clean_and_update_scenegraph, an upstream Windows GL
+    workaround), so every field load's layers.clear() paid one: 230-370 ms with
+    ~420k tracked objects, ~390k of them created by the imports, the viewer and the
+    dock before any field loads. Freezing that startup heap leaves napari's
+    collections the objects created since (~30k, ~12 ms). Called once, before the
+    first field, so no field's layers are ever frozen (they stay collectable)."""
+    gc.collect()
+    gc.freeze()
+
+
 def app_version():
     """Release or checkout the viewer runs from: the image's build argument or the
     HPC launcher's `git describe`, via NAPARI_OPS_VERSION; "dev" when run by hand."""
@@ -3930,4 +3986,5 @@ if __name__ == "__main__":
     from qtpy.QtCore import QTimer
     QTimer.singleShot(200, nav._go_load)
 
+    _freeze_heap()      # #214: imports + viewer + dock, before the first field
     napari.run()

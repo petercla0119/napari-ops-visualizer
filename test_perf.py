@@ -306,3 +306,90 @@ def test_add_store_real_zarr_is_lazy_with_contrast():
     assert layer.data.shape[1:3] == (1, 1)
     cl = layer.contrast_limits
     assert cl is None or (cl[0] < cl[1])             # a usable window (or auto)
+
+
+# ── #214: the startup heap is frozen before the first field ──────────────────
+def test_freeze_heap_freezes_and_main_calls_it_before_the_first_load():
+    import gc
+    import inspect
+    gc.unfreeze()
+    try:
+        sv._freeze_heap()
+        assert gc.get_freeze_count() > 0
+    finally:
+        gc.unfreeze()
+    main = inspect.getsource(sv).split('if __name__ == "__main__":', 1)[1]
+    assert main.index("_freeze_heap()") < main.index("napari.run()")     # before the event loop and the first load
+    assert main.index("FieldNavigator(") < main.index("_freeze_heap()")   # after the viewer and the dock exist
+
+
+@pytest.mark.skipif(
+    os.environ.get("NAPARI_REAL_VIEWER") != "1",
+    reason="real Qt opt-in: set NAPARI_REAL_VIEWER=1 on a box with a GL backend",
+)
+def test_real_viewer_removed_layer_not_leaked_after_freeze():
+    """With a real napari Viewer: freeze the startup heap, add a layer, remove
+    it, and confirm the removed layer is garbage-collected (weakref → None).
+
+    This is the end-to-end check that field layers created after the freeze
+    remain collectable: napari's layers.clear() can still free them.
+    """
+    import gc
+    import weakref
+
+    import napari
+    import numpy as np
+
+    gc.unfreeze()
+    gc.collect()
+
+    viewer = napari.Viewer(show=False)
+    try:
+        sv._freeze_heap()
+
+        layer = viewer.add_image(np.zeros((64, 64), dtype=np.uint16),
+                                 name="test-field-layer")
+        ref = weakref.ref(layer)
+        del layer                   # drop our reference; viewer still holds one
+
+        viewer.layers.clear()       # simulate per-field layers.clear()
+
+        gc.collect()
+        assert ref() is None, (
+            "field layer not collected after layers.clear() — may have been frozen"
+        )
+    finally:
+        gc.unfreeze()
+        viewer.close()
+
+# ── #204: pyramid levels are opened concurrently ─────────────────────────────
+def test_pyramid_levels_open_concurrently_in_order():
+    """Every level's open waits on a barrier sized to the level count: opened one
+    after another, the first open would time out; opened together, all pass. The
+    returned levels keep the finest-first order."""
+    import threading
+
+    levels = _smoothed_pyramid(np.arange(2 * 32 * 32, dtype=np.uint16).reshape(2, 32, 32), n=5)
+    barrier = threading.Barrier(len(levels), timeout=5)
+
+    class _BarrierImg(_FakeImg):
+        def get_array(self, mode="numpy"):
+            barrier.wait()                       # BrokenBarrierError if opened sequentially
+            return super().get_array(mode)
+
+    container = _FakeContainer([_BarrierImg(c[np.newaxis, :, np.newaxis]) for c in levels])
+    out = sv._pyramid_arrays(container, kind="PHE")
+    assert [a.shape[-1] for a in out] == [32, 16, 8, 4, 2]
+    np.testing.assert_array_equal(np.asarray(out[0])[:, 0, 0], levels[0])
+
+
+def test_single_level_store_opens_once():
+    calls = []
+
+    class _CountImg(_FakeImg):
+        def get_array(self, mode="numpy"):
+            calls.append(mode)
+            return super().get_array(mode)
+
+    out = sv._pyramid_arrays(_FakeContainer(_CountImg(_cyx([(0, 15)])[np.newaxis, :, np.newaxis])))
+    assert calls == ["dask"] and len(out) == 1
