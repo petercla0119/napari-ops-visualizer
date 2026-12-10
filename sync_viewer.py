@@ -26,6 +26,7 @@ Env (BRIEFLOW_OUTPUT required, the rest optional):
 
 import contextlib
 import functools
+import gc
 import json
 import logging
 import os
@@ -3835,6 +3836,18 @@ class FieldNavigator(Container):
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
+def _freeze_heap():
+    """#214: napari 0.9 runs a full gc.collect() on every scene-graph cleanup after a
+    layer removal (VispyCanvas._clean_and_update_scenegraph, an upstream Windows GL
+    workaround), so every field load's layers.clear() paid one: 230-370 ms with
+    ~420k tracked objects, ~390k of them created by the imports, the viewer and the
+    dock before any field loads. Freezing that startup heap leaves napari's
+    collections the objects created since (~30k, ~12 ms). Called once, before the
+    first field, so no field's layers are ever frozen (they stay collectable)."""
+    gc.collect()
+    gc.freeze()
+
+
 def app_version():
     """Release or checkout the viewer runs from: the image's build argument or the
     HPC launcher's `git describe`, via NAPARI_OPS_VERSION; "dev" when run by hand."""
@@ -3950,4 +3963,5 @@ if __name__ == "__main__":
     from qtpy.QtCore import QTimer
     QTimer.singleShot(200, nav._go_load)
 
+    _freeze_heap()      # #214: imports + viewer + dock, before the first field
     napari.run()
