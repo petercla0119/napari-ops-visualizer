@@ -562,6 +562,12 @@ CAP = int(os.environ.get("PHE_OVERLAY_CAP", "8"))
 def _contrast_limits(data):
     """Contrast limits from the FIRST channel slice only.
 
+    #202: callers pass the FINEST pyramid level. A coarser level is cheaper to read
+    but Gaussian-smoothed, which averages away the few bright pixels that set the
+    max (plate 4 phenotype ch0: level 0 [338, 15870], level 4 [524, 5597]); napari
+    also pins the slider range to these limits. A strided view of level 0 saves no
+    I/O (each 1024^2 chunk holds every channel) and still misses the max.
+
     With a lazy dask-backed image, napari would otherwise call ``.min()/.max()``
     across the whole (c,y,x) array to auto-scale — forcing a read of every
     channel and defeating the lazy slice read. Computing from channel 0 alone is
@@ -832,8 +838,10 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=
         blending="translucent" if kind == "SBS" else "additive",
         visible=visible,
         multiscale=multiscale,
-        # coarsest level = smallest read for the contrast window
-        contrast_limits=_contrast_limits(pyramids[-1]),
+        # #202: finest level, so the window (and the slider range napari derives
+        # from it) is the level-0 min/max, as on single-level stores. Coarse levels
+        # are smoothed and lose the few bright pixels that set the max.
+        contrast_limits=_contrast_limits(pyramids[0]),
         affine=_affine_for_ndim(affine, pyramids[0].ndim),   # #32: SBS onto the PHE frame
         **extra,
     )
@@ -1112,9 +1120,9 @@ def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None
     multiscale = len(levels) > 1
     picked = list(indices[:CAP])
     styles = {i: (lock.style_for(labels[i]) if lock else (None, None)) for i in picked}
-    # #95: ONE read of the coarsest level for every channel without a locked window
-    # (as _add_store, the coarsest level is the smallest read), not one per channel.
-    windows = _contrast_windows(levels[-1], [i for i in picked if not styles[i][1]])
+    # #95: ONE read for every channel without a locked window, not one per channel.
+    # #202: of the finest level, as _add_store (coarse levels narrow the window).
+    windows = _contrast_windows(levels[0], [i for i in picked if not styles[i][1]])
     names = []
     for k, i in enumerate(picked):
         locked_cmap, locked_limits = styles[i]
@@ -1182,7 +1190,7 @@ def _add_sbs_base_overlay(viewer, sbs_well, field, sites, bases, lock=None) -> l
                 multiscale=multiscale,
                 scale=(1, _BROADCAST_SCALE, 1, 1),
                 affine=aff,
-                contrast_limits=locked_limits or _contrast_limits(data[-1]),
+                contrast_limits=locked_limits or _contrast_limits(data[0]),   # #202: finest level
             )
             if lock is not None:
                 rng = lock.range_for(label)

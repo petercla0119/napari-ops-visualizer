@@ -10,6 +10,7 @@ also lists every merged pull request.
 
 ### Added
 
+- `add_pyramids.py`: adds OME-Zarr pyramid levels 1-4 to single-level brieflow aligned fields in place, never rewriting level 0; snapshot / compare / rollback subcommands ([#198](https://github.com/petercla0119/napari-ops-visualizer/issues/198))
 - `Show PHE common area`: an opt-in outline of the part of the tile where every phenotype
   channel has data, for multi-round phenotype stores whose aligned rounds carry zero-filled
   borders ([#200](https://github.com/petercla0119/napari-ops-visualizer/issues/200))

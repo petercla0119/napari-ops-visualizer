@@ -35,6 +35,7 @@ or `make -C docs html` after `pip install -r docs/requirements.txt`, then open `
 | `placement.py` | Vendored reader for brieflow's `positions_placement.parquet` (tile pixels → well µm) |
 | `check_dataset.py` | Preflight for a new dataset: opens one tile, one site and the merge table and reports PASS / WARN / FAIL per contract check; `PREFLIGHT=1` runs it from the GCP launcher |
 | `backfill_labels_index.py` | Writes the missing `labels/zarr.json` group index under each field (dry-run by default) |
+| `add_pyramids.py` | Adds OME-Zarr levels 1-4 beside level 0 of single-level aligned fields (images Gaussian, masks nearest); `snapshot` / `compare` prove level 0 untouched, `rollback` undoes it (dry-run by default) |
 | `bench_well_points.py` | Benchmark for the whole-well points layer |
 | `_check.py` | Headless check of the ngio data-access path (no display needed) |
 | `Dockerfile.gcp` | The GCP image: napari-xpra base + zarr/GCS stack + the viewer |
