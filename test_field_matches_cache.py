@@ -5,8 +5,9 @@ timing guard (issue #100).
 The PHE path now filters the in-memory `_well_table` instead: reused when it is
 already warm (whole-well mode, gene query), read once on the first field when
 the parquet is below `WELL_TABLE_EAGER_ROWS` (VM measurement: 0.85 s for the
-593k-row well vs 0.6-0.7 s per pushdown), pushdown only for a huge table. SBS
-columns are not in the well table, so SBS always pushes down.
+593k-row well vs 0.6-0.7 s per pushdown), pushdown only for a huge table. Since
+#205 the table also carries `i_1` / `j_1` when the parquet has them, so the SBS
+points and the PHE identity lookup are served from it too.
 
 Run:
     python -m pytest -q test_field_matches_cache.py
@@ -58,7 +59,7 @@ def test_cold_small_table_is_read_once_then_served_from_memory(tmp_path, monkeyp
     p = _parquet(tmp_path); sv._well_table.cache_clear()
     reads = _count_scans(monkeypatch)
     coords, feats = sv.load_field_matches(p, 7, "PHE")
-    assert len(reads) == 1 and reads[0].get("columns") == sv._WELL_COLS      # the whole-well read, not a pushdown
+    assert len(reads) == 1 and reads[0].get("columns") == sv._WELL_COLS + ["i_1", "j_1"]   # the whole-well read, not a pushdown
     assert sv._well_table.cache_info().currsize == 1
     np.testing.assert_array_equal(coords, [[1.0, 4.0], [2.0, 5.0]])
     assert feats["gene"] == ["TP53", "unmapped"]
@@ -97,12 +98,52 @@ def test_warm_cache_for_another_parquet_is_not_used(tmp_path, monkeypatch):
     assert len(scans) == 1 and "filter" in scans[0] and coords.tolist() == [[1.0, 4.0], [2.0, 5.0]]
 
 
-def test_sbs_always_pushes_down(tmp_path, monkeypatch):
+def test_sbs_points_come_from_the_warm_table(tmp_path, monkeypatch):
+    """#205: the SBS points of each site were a pushdown per site (0.35-0.7 s over
+    GCS) although the table was in memory; same rows and features, no scan."""
     p = _parquet(tmp_path); sv._well_table.cache_clear(); sv._well_table(str(p))
     scans = _count_scans(monkeypatch)
     coords, feats = sv.load_field_matches(p, 1, "SBS")
-    assert len(scans) == 1 and coords.tolist() == [[0.1, 0.4], [0.2, 0.5]]
+    assert scans == [] and coords.tolist() == [[0.1, 0.4], [0.2, 0.5]]
     assert feats["cell_barcode_0"] == ["a", "b"] and feats["gene"] == ["TP53", "unmapped"]   # #145: primary call, not _1
+    sv._well_table.cache_clear()
+    monkeypatch.setattr(sv, "WELL_TABLE_EAGER_ROWS", 0)
+    pushed = sv.load_field_matches(p, 1, "SBS")                         # the pushdown gives the same answer
+    assert pushed[0].tolist() == coords.tolist() and pushed[1] == feats and len(scans) == 1
+
+
+def test_sbs_pushes_down_when_the_table_has_no_sbs_coordinates(tmp_path, monkeypatch):
+    p = _parquet(tmp_path); sv._well_table.cache_clear()
+    old = tmp_path / "old.parquet"
+    pd.read_parquet(p).drop(columns=["i_1", "j_1"]).to_parquet(old)
+    sv._well_table(str(old))
+    assert "i_1" not in sv._well_table(str(old)).columns              # optional columns stay optional
+    scans = _count_scans(monkeypatch)
+    assert sv.load_field_matches(old, 1, "SBS")[0].shape == (0, 2) and len(scans) == 1   # pushdown; no i_1 -> empty
+
+
+def test_identity_lookup_comes_from_the_warm_table(tmp_path, monkeypatch):
+    p = _parquet(tmp_path); sv._well_table.cache_clear()
+    monkeypatch.setattr(sv, "WELL_TABLE_EAGER_ROWS", 0)
+    cold = sv.load_phe_sbs_matches(p, 7)                      # pushdown
+    sv._well_table(str(p))
+    scans = _count_scans(monkeypatch)
+    warm = sv.load_phe_sbs_matches(p, 7)
+    assert scans == [] and warm[0].tolist() == cold[0].tolist() and warm[1] == cold[1]
+    assert warm[1][1] == {"barcode": "b", "gene": "unmapped", "distance": 0.2}
+
+
+def test_parquet_row_count_is_read_once(tmp_path, monkeypatch):
+    p = _parquet(tmp_path); sv._parquet_rows.cache_clear()
+    counts = []
+    real = sv.ds.dataset
+
+    class _C:
+        def __init__(self, inner): self._inner = inner
+        def count_rows(self): counts.append(1); return self._inner.count_rows()
+        def __getattr__(self, name): return getattr(self._inner, name)
+    monkeypatch.setattr(sv.ds, "dataset", lambda *a, **k: _C(real(*a, **k)))
+    assert sv._well_table_is_small(p) and sv._well_table_is_small(p) and counts == [1]
 
 
 # ── #100: end-to-end field load ceiling (fixture zarr, fake viewer, no Qt) ─────
