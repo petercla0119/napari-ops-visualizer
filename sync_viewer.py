@@ -562,10 +562,12 @@ CAP = int(os.environ.get("PHE_OVERLAY_CAP", "8"))
 
 
 # #207: opt-in. 0 (default) keeps #203's level-0 windows. 1 reads about a quarter of
-# the bytes (VM, plate 4 A/1: ~0.5 s saved per PHE field, ~1 s per SBS site) but the
-# smoothed level misses the few bright pixels that set the max: a median 5 % and at
-# worst 31 % lower max on plate 4, and napari's slider range narrows with it. Clamped
-# to the coarsest level a store has, so single-level stores never change.
+# the bytes (VM, plate 4 A/1: contrast read ~0.17-0.25 s faster per PHE field, whole
+# field load ~0.06-0.2 s faster; Show SBS ~2.3 s per field with ~2 matched SBS sites,
+# about 1 s per site) but the smoothed level misses the few bright pixels that set the
+# max: a median 5 % and at worst 31 % lower max on plate 4, and napari's slider range
+# narrows with it. Clamped to the coarsest level a store has, so single-level stores
+# never change.
 CONTRAST_LEVEL = max(0, int(os.environ.get("CONTRAST_LEVEL", "0")))
 
 
@@ -824,9 +826,10 @@ def _add_store(viewer, well, field: str, tag: str, visible: bool = True, affine=
         blending="translucent" if kind == "SBS" else "additive",
         visible=visible,
         multiscale=multiscale,
-        # #202: finest level, so the window (and the slider range napari derives
-        # from it) is the level-0 min/max, as on single-level stores. Coarse levels
-        # are smoothed and lose the few bright pixels that set the max.
+        # #202: finest level (unless CONTRAST_LEVEL is set, #207), so the window (and
+        # the slider range napari derives from it) is the level-0 min/max, as on
+        # single-level stores. Coarse levels are smoothed and lose the few bright pixels
+        # that set the max.
         contrast_limits=_contrast_limits(_window_level(pyramids)),   # #207: level 0 unless opted in
         affine=_affine_for_ndim(affine, pyramids[0].ndim),   # #32: SBS onto the PHE frame
         **extra,
@@ -1107,7 +1110,8 @@ def _add_channel_overlay(viewer, well, field, indices, labels, colors, lock=None
     picked = list(indices[:CAP])
     styles = {i: (lock.style_for(labels[i]) if lock else (None, None)) for i in picked}
     # #95: ONE read for every channel without a locked window, not one per channel.
-    # #202: of the finest level, as _add_store (coarse levels narrow the window).
+    # #202: of the finest level (unless CONTRAST_LEVEL is set, #207), as _add_store
+    # (coarse levels narrow the window).
     windows = _contrast_windows(_window_level(levels), [i for i in picked if not styles[i][1]])   # #207
     names = []
     for k, i in enumerate(picked):
