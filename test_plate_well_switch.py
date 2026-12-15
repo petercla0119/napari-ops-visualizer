@@ -142,7 +142,7 @@ def _nav(labels, overlay=(0, 2)):
     nav._channels = _Box([], sv._picker_choices(labels))
     nav._show_well, nav._show_tiles = _Box(False), _Box(False)
     for name in ("_prev", "_next", "_load", "_view", "_show_sbs", "_show_sbs_matches", "_show_masks",
-                 "_show_sbs_masks", "_outline", "_show_channels", "_lock"):
+                 "_show_sbs_masks", "_outline", "_show_common", "_show_channels", "_lock"):
         setattr(nav, name, _Box(True))                               # the real _per_field reads these
     nav._well_names = ["PHE well"]
     nav.calls = []

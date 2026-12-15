@@ -663,6 +663,35 @@ def _pyramid_arrays(container, kind=None) -> list:
     return out
 
 
+def common_area(arr):
+    """#200: (y0, y1, x0, x1) of the part of the tile where every channel has data,
+    or None when that is the whole tile.
+
+    Round alignment translates each later round onto round 1 and fills the
+    uncovered strip with zeros; a translation leaves a full-width band, so the
+    non-zero extent along the center row and column gives each channel's edges.
+    Only those two lines are read (`arr` may be lazy, (c, y, x) or the PHE
+    (c, 1, 1, y, x)). A channel with no data on a line is skipped rather than
+    collapsing the box. # ponytail: center lines only — a rotation-only or
+    non-rectangular blank area would need a full-tile scan.
+    """
+    a = arr[:, 0, 0] if arr.ndim == 5 else arr
+    h, w = (int(n) for n in a.shape[-2:])
+    row, col = a[:, h // 2, :], a[:, :, w // 2]
+    if hasattr(row, "compute"):
+        import dask
+        row, col = dask.compute(row, col)      # one graph: the shared center chunk is read once
+    box = []
+    for lines, n in ((np.asarray(col), h), (np.asarray(row), w)):
+        lo, hi = 0, n
+        for v in lines:
+            nz = np.flatnonzero(v)
+            if nz.size:
+                lo, hi = max(lo, int(nz[0])), min(hi, int(nz[-1]) + 1)
+        box += [lo, hi]
+    return None if box == [0, h, 0, w] else tuple(box)
+
+
 # #98: coarsest pyramid level of the well mosaic, kept in memory by the prefetch
 # (url -> numpy, ~170 MB for plate 4 A/1) so the first Whole-well toggle does not
 # read it. `_show_whole_well` swaps it in for the lazy last level when shapes match.
@@ -2627,6 +2656,9 @@ class FieldNavigator(Container):
         # signal inside each cell stays visible. Applies to masks built later too.
         self._outline = CheckBox(text="Outline masks", value=False, visible=False,   # #152: shown only while masks are on screen
                                  tooltip="Draw segmentation masks as 1-px outlines instead of filled regions")
+        self._show_common = CheckBox(text="Show PHE common area", value=False,   # #200: opt-in, one more layer widget
+                                     tooltip="Outline the part of the tile where every phenotype channel has data; "
+                                             "outside it, rounds shifted by alignment are zero-filled")
         # Channel picker (issue #7): opt-in, off by default, additive overlay of up
         # to CAP channels labelled by marker (or c{i}). ponytail: a Select (value =
         # channel index) over a custom checkbox grid — labels stay unique-safe.
@@ -2707,6 +2739,7 @@ class FieldNavigator(Container):
         self._plate.changed.connect(self._on_plate_change)       # #92
         self._goto_well.clicked.connect(self._go_to_well)        # #92
         self._outline.changed.connect(self._toggle_outline)
+        self._show_common.changed.connect(self._toggle_common_area)
         self._channels.changed.connect(self._on_channel_select)
         self._show_channels.changed.connect(lambda _=None: self._rebuild_overlay())
         self._show_sbs_ch.changed.connect(self._toggle_sbs_channels)
@@ -2732,7 +2765,7 @@ class FieldNavigator(Container):
                              layout="horizontal", labels=False)
         preset_row = Container(widgets=[self._export, self._import], layout="horizontal", labels=False)
         super().__init__(
-            widgets=[self._status, self._plate, self._well, self._goto_well, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_sbs_matches, self._show_masks, self._show_sbs_masks, self._outline,
+            widgets=[self._status, self._plate, self._well, self._goto_well, self._jump, nav_row, self._view, self._show_phe, self._show_matches, self._show_sbs, self._show_sbs_matches, self._show_masks, self._show_sbs_masks, self._outline, self._show_common,
                      self._channels, self._show_channels, self._show_sbs_ch, self._show_phe_ch, self._lock, self._preset, self._preset_pick, preset_row, self._show_well, self._show_tiles,
                      self._gene, self._gene_list, gene_row],   # self._gene, self._find, self._prev_hit, self._next_hit in the dock
             label="Field Navigator",
@@ -3347,7 +3380,7 @@ class FieldNavigator(Container):
         # #168: Show SBS matches has no well layer, so it goes grey with Show SBS
         return (self._jump, self._prev, self._next, self._load, self._view, self._show_sbs,
                 self._show_sbs_matches, self._show_masks, self._show_sbs_masks, self._outline,
-                self._show_channels, self._lock)
+                self._show_common, self._show_channels, self._lock)
 
     def _set_well_checkbox_quietly(self, value):
         """Flip the Whole well box without firing _toggle_well."""
@@ -3386,6 +3419,35 @@ class FieldNavigator(Container):
             self._leave_well_mode()
             if self._hit >= 0:
                 self._show_hit()
+
+    def _toggle_common_area(self, value):
+        """#200: Show PHE common area — off removes the box, on (re)draws it."""
+        for ly in [ly for ly in self._viewer.layers if str(getattr(ly, "name", "")).startswith("PHE common area")]:
+            self._viewer.layers.remove(ly)
+        if value:
+            self._draw_common_area()
+
+    def _draw_common_area(self):
+        """#200: one rectangle around `common_area` of the PHE field on screen; the
+        status line gives its size. No PHE field (Whole-well mode) → nothing."""
+        container = (getattr(self, "_containers", None) or {}).get("PHE")
+        if container is None:
+            return
+        field = self._fields[self._idx]
+        box = common_area(_pyramid_arrays(container, kind="PHE")[0])
+        if box is None:
+            self._status.value = f"{self._status.value} · common area: whole tile"
+            return
+        y0, y1, x0, x1 = box
+        self._viewer.add_shapes(
+            [np.array([[y0, x0], [y1, x1]])],
+            name=_layer_name("PHE", field, "common area"),
+            shape_type="rectangle",
+            edge_color="yellow",
+            face_color="transparent",
+            edge_width=4,
+        )
+        self._status.value = f"{self._status.value} · common area {y1 - y0} × {x1 - x0} px"
 
     def _toggle_tiles(self, value):
         """Show tile numbers (#82): flip visibility of the `PHE tile labels` layer."""
@@ -3849,6 +3911,8 @@ class FieldNavigator(Container):
         # Layers were cleared too, so re-apply the remembered channel overlay.
         self._overlay_names = []
         self._rebuild_overlay()
+        if getattr(getattr(self, "_show_common", None), "value", False):
+            self._draw_common_area()           # #200: the box follows the field
         self._lock_base_layer()                # #91: per-channel style on the base PHE layer
         self._restore_visibility()             # #165: the new field's layers as the old ones were
         self._set_phe_checkbox_quietly(self._vis_keep.get("PHE", True))   # #69/#165: the box agrees with the base layer
