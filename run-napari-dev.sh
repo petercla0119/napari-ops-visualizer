@@ -82,6 +82,7 @@ if [ -z "${NAPARI_OPS_VERSION:-}" ] && [ -d "$(dirname "$VIEWER")" ]; then
   NAPARI_OPS_VERSION=$(cd "$(dirname "$VIEWER")" 2>/dev/null && git describe --always --dirty --match 'v*' 2>/dev/null)
   export NAPARI_OPS_VERSION=${NAPARI_OPS_VERSION:-unknown}
 fi
+export PYTHONNOUSERSITE=1 SINGULARITYENV_PYTHONNOUSERSITE=1   # $HOME is bind-mounted: keep ~/.local packages out of the image's Python
 # Singularity passes the host environment through; mirror as SINGULARITYENV_ too so
 # a --cleanenv or a future image cannot drop them.
 for v in BRIEFLOW_OUTPUT PLATE WELL PHE_CHANNEL_LABELS PHE_ZARR SBS_ZARR MERGE_PARQUET \
