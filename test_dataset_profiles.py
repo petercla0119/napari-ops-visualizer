@@ -212,6 +212,12 @@ def test_dev_access_control_opt_in(hpc):
 
 
 
+
+def test_dev_keeps_user_site_packages_out_of_the_image(hpc):
+    # Singularity bind-mounts $HOME, so ~/.local site-packages would shadow the image's pins.
+    _, env = _singularity(hpc.run(DEV, BRIEFLOW_OUTPUT="/data/a/out", **hpc.slurm).calls)
+    assert env.get("SINGULARITYENV_PYTHONNOUSERSITE") == "1"
+
 def test_dev_local_port_changes_only_the_laptop_side(hpc):
     r = hpc.run(DEV, BRIEFLOW_OUTPUT="/data/a/out", LOCAL_PORT="9879", **hpc.slurm)
     assert r.returncode == 0, r.stderr
