@@ -3,7 +3,7 @@
 Symptoms first. Each entry names the cause that has actually been observed and the fix that worked. The container log is the first place to look for all of them:
 
 ```bash
-gcloud compute ssh napari-viewer --project=uab-pmi-bdf --zone=us-central1-c --tunnel-through-iap \
+gcloud compute ssh napari-viewer --project=<project> --zone=<zone> --tunnel-through-iap \
     --command="docker logs napari-viewer 2>&1 | tail -50"
 ```
 
@@ -43,7 +43,7 @@ Two log lines are benign xpra noise and can be ignored: `ModuleNotFoundError: No
 
 **What the viewer does.** When `Show SBS` is ticked it looks up every SBS site whose cells matched this phenotype tile in the merge table (most matches first), builds an affine from both modalities' `positions_placement.parquet` entries, and applies it to that site's image, mask and points layers. The log line `SBS site S registered onto PHE tile T: scale 3.72, shift (…) px` confirms the transform; `SBS site S shown unregistered on PHE tile T` means the placement was missing and the site is drawn untransformed, which looks like a large offset.
 
-**How to tell which case you have.** Hover a nucleus in the SBS image and the matching cell in the phenotype image: a registered site is off by a few phenotype pixels (median 4 to 7 on plate 4 A/1), an unregistered one by hundreds. Check `PLACEMENT_PARQUET` points at the well's placement file and that the log has the `registered` line for the site.
+**How to tell which case you have.** Hover a nucleus in the SBS image and the matching cell in the phenotype image: a registered site is off by a few phenotype pixels, an unregistered one by hundreds. Check `PLACEMENT_PARQUET` points at the well's placement file and that the log has the `registered` line for the site.
 
 **A residual few-pixel seam** between two SBS sites, or between an SBS site and the tile, is the placement itself (brieflow refines it per tile pair; tracked on the brieflow fork). It is not a viewer transform error.
 
@@ -57,7 +57,7 @@ Two log lines are benign xpra noise and can be ignored: `ModuleNotFoundError: No
 
 **Cause.** Most often the field has no rows in the merge table: field 0, edge tiles outside the SBS footprint, or one of the interior tiles with zero matches. Less often the merge table itself was not readable, which the startup log reports as `WARNING: merge table unreadable ... check PLATE`.
 
-**Fix.** Read the status line: it shows the field's PHE match count before you load it. Try fields `100`, `443`, or `913` on plate 4 A/1. If every field reports 0 and the log has the warning, the `PLATE` does not match the zarr; set it explicitly.
+**Fix.** Read the status line: it shows the field's PHE match count before you load it. Pick an interior field with a high count. If every field reports 0 and the log has the warning, the `PLATE` does not match the zarr; set it explicitly.
 
 ## Startup takes minutes on Cheaha
 

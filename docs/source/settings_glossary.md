@@ -9,7 +9,7 @@ Every knob is an environment variable, read either by `sync_viewer.py` inside th
 | Variable | Default | Read by | Scope | Example |
 |---|---|---|---|---|
 | `BRIEFLOW_OUTPUT` | none: required; the viewer and both launchers stop with `BRIEFLOW_OUTPUT is not set` without it. Usually set in the config file or a `DATASET` profile | `sync_viewer.py`, `run-napari-gcp.sh` | both | `BRIEFLOW_OUTPUT=/mnt/brieflow/brieflow_output` |
-| `PLATE` | viewer: `4` on `gs://`, `1` on a local path, otherwise derived from the digits in the phenotype zarr name; `run-napari-gcp.sh` requires it | `sync_viewer.py`, `run-napari-gcp.sh` | both | `PLATE=5` |
+| `PLATE` | viewer: the digits in the phenotype zarr name (`PHE_ZARR`), else a built-in fallback; `run-napari-gcp.sh` requires it | `sync_viewer.py`, `run-napari-gcp.sh` | both | `PLATE=5` |
 | `WELL` | `A/1` | `sync_viewer.py`, `run-napari-gcp.sh` | both | `WELL=B/3` |
 | `PHE_ZARR` | `<BRIEFLOW_OUTPUT>/phenotype/aligned_<PLATE>.zarr` | `sync_viewer.py`, `run-napari-gcp.sh` | both | `PHE_ZARR=gs://.../phenotype/aligned_7.zarr` |
 | `SBS_ZARR` | `<BRIEFLOW_OUTPUT>/sbs/aligned_<PLATE>.zarr` | `sync_viewer.py`, `run-napari-gcp.sh` | tile | `SBS_ZARR=gs://.../sbs/aligned_7.zarr` |
@@ -19,10 +19,10 @@ Every knob is an environment variable, read either by `sync_viewer.py` inside th
 | `WELL_POINTS_MAX` | `150000` (the launcher forwards it only when you set it) | `sync_viewer.py`, `run-napari-gcp.sh` | whole-well | `WELL_POINTS_MAX=100000` |
 | `NAPARI_OPS_VERSION` | `dev`; the GCP image sets it from `--build-arg VERSION=...`, `run-napari-dev.sh` from `git describe --always --dirty --match 'v*'` of the viewer's checkout, unless `VIEWER` exists only inside the image | `sync_viewer.py` | both | printed as `napari-ops-visualizer <version>` at startup and appended to the window title |
 | `PHE_OVERLAY_CAP` | `8` | `sync_viewer.py` | tile | `PHE_OVERLAY_CAP=4` |
-| `CONTRAST_LEVEL` | `0`: contrast windows and slider ranges from the finest pyramid level (the launcher forwards it only when you set it). `1` reads about a quarter of the bytes, saving about 0.1-0.2 s per phenotype field load and about 1 s per matched SBS site (about 2.3 s per field with Show SBS on plate 4), but the window max is lower (plate 4: median 5 %, worst 31 %) and the slider range narrows with it. Clamped to the coarsest level a store has, so single-level stores are unaffected (#207) | `sync_viewer.py`, `run-napari-gcp.sh` | tile | `CONTRAST_LEVEL=1` |
+| `CONTRAST_LEVEL` | `0`: contrast windows and slider ranges from the finest pyramid level (the launcher forwards it only when you set it). `1` reads about a quarter of the bytes, saving about 0.1-0.2 s per phenotype field load and about 1 s per matched SBS site (about 2.3 s per field with Show SBS), but the window max is lower (in one test: median 5 %, worst 31 %) and the slider range narrows with it. Clamped to the coarsest level a store has, so single-level stores are unaffected (#207) | `sync_viewer.py`, `run-napari-gcp.sh` | tile | `CONTRAST_LEVEL=1` |
 | `PHE_MASKS_VISIBLE` | `cells` (`all` and `none` accepted) | `sync_viewer.py`, `run-napari-gcp.sh` | tile | `PHE_MASKS_VISIBLE=cells,nuclei` |
 | `SBS_BASE_ORDER` | `DAPI,G,T,A,C` (brieflow's default base order along the SBS stack's base axis) | `sync_viewer.py` | tile | `SBS_BASE_ORDER=DAPI,A,C,G,T` |
-| `PHE_CHANNEL_LABELS` | unset in the viewer and on the VM (names come from the acquisition metadata, #53); a `DATASET` profile can set them (the BIG1 profile sets its 16 names) | `sync_viewer.py`, `run-napari-gcp.sh` | both | `PHE_CHANNEL_LABELS=DAPI,GFP,RFP` |
+| `PHE_CHANNEL_LABELS` | unset in the viewer and on the VM (names come from the acquisition metadata, #53); a `DATASET` profile can set them (for a run whose acquisition file names carry only color names) | `sync_viewer.py`, `run-napari-gcp.sh` | both | `PHE_CHANNEL_LABELS=DAPI,GFP,RFP` |
 | `NUMBA_CACHE_DIR` | `/cache/numba` inside the GCP container; `$NAPARI_DIR/.numba_cache` under SLURM | numba, set by both launchers | both | leave as set |
 
 Notes:
@@ -38,7 +38,7 @@ Notes:
 | `IMAGE` | `napari-gcp:dev` | `run-napari-gcp.sh` | launcher | `IMAGE=napari-gcp:fix51` |
 | `CONTAINER` | `napari-viewer` | `run-napari-gcp.sh` | launcher | `CONTAINER=napari-fix51` |
 | `PORT` | `9877` | `run-napari-gcp.sh` | launcher | `PORT=9878` |
-| `ZONE` | none (placeholder in the hint) | `run-napari-gcp.sh` (tunnel hint only) | launcher | `ZONE=us-central1-c` in the config file |
+| `ZONE` | none (placeholder in the hint) | `run-napari-gcp.sh` (tunnel hint only) | launcher | `ZONE=<zone>` in the config file |
 | `PROJECT` | none (placeholder in the hint) | `run-napari-gcp.sh` (tunnel hint only) | launcher | `PROJECT=<gcp-project>` in the config file |
 | `VM` | none (placeholder in the hint) | `run-napari-gcp.sh` (tunnel hint only) | launcher | `VM=<vm-name>` in the config file |
 | `NUMBA_CACHE` | `$HOME/napari-cache/numba` | `run-napari-gcp.sh` | launcher | host path mounted at `/cache/numba` |
@@ -47,8 +47,8 @@ Notes:
 | `XPRA_PORT` | `9877` | `Dockerfile.gcp`, set from `PORT` by the launcher | launcher | |
 | `XPRA_START` | `python3 -u /workspace/sync_viewer.py` | `Dockerfile.gcp`, `run-napari-gcp.sh` | launcher | |
 | `VIEWER` | `$NAPARI_DIR/code/sync_viewer.py` | `run-napari-dev.sh` (SLURM) | launcher | `VIEWER=/workspace/sync_viewer.py` runs the viewer shipped in the image; `VIEWER=napari` for bare napari |
-| `PREFLIGHT` | `0` | `run-napari-gcp.sh` | launcher | `PREFLIGHT=1` runs `check_dataset.py` in the image first and aborts on FAIL; `PREFLIGHT_TILE=443` picks the tile |
-| `DATASET` | unset | both launchers | launcher | `DATASET=big1` sources `~/.config/napari-ops/datasets/big1.env`, else the repo's `datasets/big1.env`; `DATASET=/path/to/mine.env` (any value with `/` or ending in `.env`) sources that file. The profile wins over the config file; variables set on the command line win over both |
+| `PREFLIGHT` | `0` | `run-napari-gcp.sh` | launcher | `PREFLIGHT=1` runs `check_dataset.py` in the image first and aborts on FAIL; `PREFLIGHT_TILE=<N>` picks the tile |
+| `DATASET` | unset | both launchers | launcher | `DATASET=<name>` sources `~/.config/napari-ops/datasets/<name>.env`, else the repo's `datasets/<name>.env`; `DATASET=/path/to/mine.env` (any value with `/` or ending in `.env`) sources that file. The profile wins over the config file; variables set on the command line win over both |
 | `NAPARI_OPS_ENV` | `~/.config/napari-ops/viewer.env` (sourced only if present) | both launchers | launcher | `NAPARI_OPS_ENV=~/other-site.env`; a named file that does not exist stops the launcher |
 | `NAPARI_DIR` | none: required | `run-napari-dev.sh` | launcher | work dir for connect files, the numba cache and the default `code/` checkout |
 | `NAPARI_SIF` | none: required | `run-napari-dev.sh` | launcher | path to the napari-xpra `.sif` |

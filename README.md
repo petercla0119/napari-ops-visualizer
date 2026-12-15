@@ -43,7 +43,7 @@ or `make -C docs html` after `pip install -r docs/requirements.txt`, then open `
 | `run-napari-dev.sh`, `napari-dev.sh` | Cheaha SLURM batch script and its one-command wrapper (secondary, see the docs) |
 | `datasets/example.env` | Template for the per-machine config `~/.config/napari-ops/viewer.env` and for dataset profiles (`~/.config/napari-ops/datasets/<name>.env`, selected with `DATASET=<name>`) |
 | `constraints-gcp.txt` | Exact Python package versions for `Dockerfile.gcp`, so a rebuild reproduces the running image |
-| `fixtures/` | Placement fixture and brieflow's reference values for plate 4 A/1 |
+| `fixtures/` | Placement fixture and brieflow's reference values for a reference well |
 | `test_*.py` | Test suite (`python -m pytest -q`, needs napari and ngio) |
 
 Not tracked (see `.gitignore`): the `napari/` and `napari-ome-zarr-navigator/`

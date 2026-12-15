@@ -32,7 +32,7 @@ Content verified against commit {{ documented_commit }}
 The two lines differ once the branch moves past the verified commit; that is expected, and the second line is bumped by hand only after the GUI chapter has been re-checked.
 
 :::{warning}
-**Maintainer runbook.** Chapters 2 and 3 use the original deployment's real identifiers so its maintainers can paste commands as-is; the Get started pages use placeholders instead. The launchers and the viewer carry no site defaults; site values live in each machine's `~/.config/napari-ops/viewer.env` (chapter 2, Configuration). Identifiers named in these pages: the Cheaha group path `/data/project/pmigroup`; the bucket `gs://broad-brieflow-output-us-c1`; the GCP project `uab-pmi-bdf` and zone `us-central1-c`; the VM name `napari-viewer`.
+**Maintainer runbook.** Chapters 2 and 3 record the original deployment with its site identifiers replaced by placeholders; substitute your own values. The launchers and the viewer carry no site defaults; site values live in each machine's `~/.config/napari-ops/viewer.env` (chapter 2, Configuration). Placeholders used in these pages: the cluster group path `/data/project/<group>`; the bucket `gs://<bucket>`; the GCP project `<project>` and zone `<zone>`; the dataset profile `<name>`.
 :::
 
 ```{toctree}
